@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/GLTFLoader.js";
 import { CompleteBeltController, COMPLETE_ALIGNMENT } from "./ktouch-3d.js?v=20261223u1";
-import { DecadeVFX3D } from "./vfx-3d.js?v=20261223u6";
+import { DecadeVFX3D } from "./vfx-3d.js?v=20261223m4";
 
 /**
  * High-Detail 360° Decadriver & Neo Decadriver 3D Engine (Route A PBR-Refined)

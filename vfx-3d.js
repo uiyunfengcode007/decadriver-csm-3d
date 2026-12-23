@@ -80,7 +80,7 @@ async function getEmblemTexture(backUrl, style = "crimson", accentHex = "#ff1452
 
   const iw = img.naturalWidth;
   const ih = img.naturalHeight;
-  const srcR = iw * 0.325;
+  const srcR = iw * 0.330;
   const srcCx = iw * 0.498;
   const srcCy = ih * 0.492;
 
@@ -105,7 +105,7 @@ async function getEmblemTexture(backUrl, style = "crimson", accentHex = "#ff1452
   const od = out.data;
 
   const half = C / 2;
-  const maxRad = half * 0.935;
+  const maxRad = half * 0.955;
 
   for (let y = 0; y < C; y++) {
     for (let x = 0; x < C; x++) {
@@ -124,7 +124,7 @@ async function getEmblemTexture(backUrl, style = "crimson", accentHex = "#ff1452
       const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
 
       // White/silver emblem vs dark brown/crimson circular backdrop
-      const edgeFade = 1 - smoothstep(maxRad * 0.88, maxRad, dist);
+      const edgeFade = 1 - smoothstep(maxRad * 0.90, maxRad, dist);
       let strength = smoothstep(118, 178, lum) * (1 - smoothstep(0.28, 0.62, sat) * 0.72) * edgeFade;
 
       if (strength <= 0.02) {
@@ -1473,17 +1473,40 @@ class KTouchHologramRig {
    * Extracts crisp individual neon-red crests from the active K-Touch card canvas!
    */
   triggerCompleteCrestMatrix(era = "classic", ktouchFrontCanvas = null, crop = null) {
-    // Clear previous matrix children
+    // Clear previous matrix children (never dispose shared EM_CACHE textures!)
     for (const m of this.matrixMeshes) {
-      if (m.material && m.material.map) m.material.map.dispose();
+      if (m.userData && m.userData.ownsMap && m.material && m.material.map) m.material.map.dispose();
       if (m.material) m.material.dispose();
       this.matrixGroup.remove(m);
     }
     this.matrixMeshes = [];
 
     const isNeo = era === "neo";
-    // Classic: 3x3 Heisei-1 9 Riders (cols 0..2, rows 0..2) + center Decade highlight
-    // Neo 21: 4x3 grid (11 Riders, excluding F)
+    const MATRIX_BACK_MAP = isNeo
+      ? {
+          "0,0": "assets/backs/back_v2_026.jpg", // W
+          "0,1": "assets/backs/back_v2_019.jpg", // Wizard
+          "0,2": "assets/backs/back_v2_016.jpg", // Gaim
+          "1,0": "assets/backs/back_v2_030.jpg", // OOO
+          "1,1": "assets/backs/back_v2_010.jpg", // Ghost
+          "1,2": "assets/backs/back_v2_013.jpg", // Drive
+          "1,3": "assets/backs/back_v2_001.jpg", // Zi-O
+          "2,0": "assets/backs/back_v2_022.jpg", // Fourze
+          "2,1": "assets/backs/back_v2_004.jpg", // Build
+          "2,2": "assets/backs/back_v2_007.jpg"  // Ex-Aid
+        }
+      : {
+          "0,0": "assets/backs/back_v2_093.jpg", // Kuuga
+          "0,1": "assets/backs/back_v2_067.jpg", // Blade
+          "0,2": "assets/backs/back_v2_074.jpg", // Faiz
+          "1,0": "assets/backs/back_v2_087.jpg", // Agito
+          "1,1": "assets/backs/back_v2_056.jpg", // Kabuto
+          "1,2": "assets/backs/back_v2_061.jpg", // Hibiki
+          "2,0": "assets/backs/back_v2_082.jpg", // Ryuki
+          "2,1": "assets/backs/back_v2_045.jpg", // Kiva
+          "2,2": "assets/backs/back_v2_051.jpg"  // Den-O
+        };
+
     const cells = [];
     if (isNeo) {
       for (let r = 0; r < 3; r++) {
@@ -1507,7 +1530,8 @@ class KTouchHologramRig {
 
     for (let i = 0; i < cells.length; i++) {
       const { r, c } = cells[i];
-      const tex = this._buildNeonCrestTileTex(ktouchFrontCanvas, crop, r, c, isNeo);
+      const backUrl = MATRIX_BACK_MAP[`${r},${c}`] || null;
+      const tex = backUrl ? null : this._buildNeonCrestTileTex(ktouchFrontCanvas, crop, r, c, isNeo);
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
@@ -1517,11 +1541,20 @@ class KTouchHologramRig {
         side: THREE.DoubleSide,
         toneMapped: false
       });
+      if (backUrl) {
+        getEmblemTexture(backUrl, "neon_red", isNeo ? "#ff1888" : "#ff1a48").then((loadedTex) => {
+          if (mat) {
+            mat.map = loadedTex;
+            mat.needsUpdate = true;
+          }
+        });
+      }
       const mesh = new THREE.Mesh(tilePlaneGeo, mat);
       const gx = (c - (cols - 1) * 0.5) * spacingX;
       const gy = (1 - r) * spacingY;
       mesh.userData.targetPos = new THREE.Vector3(gx, gy, 0.36 + (r === 1 ? 0.08 : 0.0));
       mesh.userData.delay = i * 0.045;
+      mesh.userData.ownsMap = !backUrl;
       mesh.position.set(gx * 0.22, gy * 0.22, 0.22);
       mesh.renderOrder = 38;
       this.matrixGroup.add(mesh);
@@ -1596,7 +1629,7 @@ class KTouchHologramRig {
 
   _clearSummonEntries() {
     for (const item of this.summonEntries) {
-      if (item.crestMat && item.crestMat.map) item.crestMat.map.dispose();
+      if (item.ownsCrestMap && item.crestMat && item.crestMat.map) item.crestMat.map.dispose();
       if (item.crestMat) item.crestMat.dispose();
       if (item.ringMat) item.ringMat.dispose();
       if (item.labelMat && item.labelMat.map) item.labelMat.map.dispose();
@@ -1756,13 +1789,16 @@ class KTouchHologramRig {
       root.position.set(tx, ty, tz);
       root.visible = false;
 
-      const symTex = this._buildSummonSymbolTex(
-        ktouchFrontCanvas,
-        crop,
-        spec.tileRow,
-        spec.tileCol,
-        spec.color
-      );
+      const useCardBack = Boolean(spec.backThumb);
+      const symTex = useCardBack
+        ? null
+        : this._buildSummonSymbolTex(
+            ktouchFrontCanvas,
+            crop,
+            spec.tileRow,
+            spec.tileCol,
+            spec.color
+          );
       const crestMat = new THREE.MeshBasicMaterial({
         map: symTex,
         transparent: true,
@@ -1772,6 +1808,14 @@ class KTouchHologramRig {
         side: THREE.DoubleSide,
         toneMapped: false
       });
+      if (useCardBack) {
+        getEmblemTexture(spec.backThumb, "crimson", spec.color || "#ff1a58").then((tex) => {
+          if (crestMat) {
+            crestMat.map = tex;
+            crestMat.needsUpdate = true;
+          }
+        });
+      }
       const crestMesh = new THREE.Mesh(crestGeo, crestMat);
       crestMesh.renderOrder = 38;
       root.add(crestMesh);
@@ -1795,6 +1839,7 @@ class KTouchHologramRig {
         root,
         crestMesh,
         crestMat,
+        ownsCrestMap: !useCardBack,
         labelMesh,
         labelMat,
         targetPos: new THREE.Vector3(tx, ty, tz),

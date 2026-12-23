@@ -1599,27 +1599,27 @@
   };
 
   const CLASSIC_FINAL_SUMMON_MAP = {
-    kuuga:  { url: "assets/sfx/card_110.m4a", drumEnd: 0.86, suffixStart: 1.420, suffixDur: 0.78, name: "KUUGA ULTIMATE", thumb: "assets/thumbs/110_KUUGA_ULTIMATE_FORM.jpg", color: "#fbbf24" },
-    agito:  { url: "assets/sfx/card_102.m4a", drumEnd: 0.86, suffixStart: 1.610, suffixDur: 0.80, name: "AGITO SHINING",  thumb: "assets/thumbs/102_AGITO_SHINING_FORM.jpg",  color: "#f59e0b" },
-    ryuki:  { url: "assets/sfx/card_096.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 0.68, name: "RYUKI SURVIVE",  thumb: "assets/thumbs/096_RYUKI_SURVIVE.jpg",       color: "#ef4444" },
-    faiz:   { url: "assets/sfx/card_088.m4a", drumEnd: 0.86, suffixStart: 1.460, suffixDur: 0.84, name: "FAIZ BLASTER",   thumb: "assets/thumbs/088_FAIZ_BLASTER_FORM.jpg",   color: "#f43f5e" },
-    blade:  { url: "assets/sfx/card_081.m4a", drumEnd: 0.86, suffixStart: 1.510, suffixDur: 0.62, name: "BLADE KING",     thumb: "assets/thumbs/081_BLADE_KING.jpg",          color: "#eab308" },
-    hibiki: { url: "assets/sfx/card_075.m4a", drumEnd: 0.86, suffixStart: 1.605, suffixDur: 0.64, name: "ARMED HIBIKI",   thumb: "assets/thumbs/075_ARMED_HIBIKI.jpg",        color: "#a855f7" },
-    kabuto: { url: "assets/sfx/card_070.m4a", drumEnd: 0.86, suffixStart: 1.510, suffixDur: 0.84, name: "KABUTO HYPER",   thumb: "assets/thumbs/070_KABUTO_HYPER.jpg",        color: "#0ea5e9" },
-    den_o:  { url: "assets/sfx/card_059.m4a", drumEnd: 0.86, suffixStart: 1.955, suffixDur: 0.64, name: "DEN-O LINER",    thumb: "assets/thumbs/059_DEN-O_LINER.jpg",         color: "#fb7185" },
-    kiva:   { url: "assets/sfx/card_050.m4a", drumEnd: 0.86, suffixStart: 1.480, suffixDur: 0.80, name: "KIVA EMPEROR",   thumb: "assets/thumbs/050_KIVA_EMPEROR.jpg",        color: "#facc15" }
+    kuuga:  { url: "assets/sfx/card_110.m4a", drumEnd: 0.86, suffixStart: 1.420, suffixDur: 0.78, name: "KUUGA ULTIMATE", thumb: "assets/thumbs/110_KUUGA_ULTIMATE_FORM.jpg", backThumb: "assets/backs/back_v2_093.jpg", color: "#fbbf24" },
+    agito:  { url: "assets/sfx/card_102.m4a", drumEnd: 0.86, suffixStart: 1.610, suffixDur: 0.80, name: "AGITO SHINING",  thumb: "assets/thumbs/102_AGITO_SHINING_FORM.jpg",  backThumb: "assets/backs/back_v2_087.jpg", color: "#f59e0b" },
+    ryuki:  { url: "assets/sfx/card_096.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 0.68, name: "RYUKI SURVIVE",  thumb: "assets/thumbs/096_RYUKI_SURVIVE.jpg",       backThumb: "assets/backs/back_v2_082.jpg", color: "#ef4444" },
+    faiz:   { url: "assets/sfx/card_088.m4a", drumEnd: 0.86, suffixStart: 1.460, suffixDur: 0.84, name: "FAIZ BLASTER",   thumb: "assets/thumbs/088_FAIZ_BLASTER_FORM.jpg",   backThumb: "assets/backs/back_v2_074.jpg", color: "#f43f5e" },
+    blade:  { url: "assets/sfx/card_081.m4a", drumEnd: 0.86, suffixStart: 1.510, suffixDur: 0.62, name: "BLADE KING",     thumb: "assets/thumbs/081_BLADE_KING.jpg",          backThumb: "assets/backs/back_v2_067.jpg", color: "#eab308" },
+    hibiki: { url: "assets/sfx/card_075.m4a", drumEnd: 0.86, suffixStart: 1.605, suffixDur: 0.64, name: "ARMED HIBIKI",   thumb: "assets/thumbs/075_ARMED_HIBIKI.jpg",        backThumb: "assets/backs/back_v2_061.jpg", color: "#a855f7" },
+    kabuto: { url: "assets/sfx/card_070.m4a", drumEnd: 0.86, suffixStart: 1.510, suffixDur: 0.84, name: "KABUTO HYPER",   thumb: "assets/thumbs/070_KABUTO_HYPER.jpg",        backThumb: "assets/backs/back_v2_056.jpg", color: "#0ea5e9" },
+    den_o:  { url: "assets/sfx/card_059.m4a", drumEnd: 0.86, suffixStart: 1.955, suffixDur: 0.64, name: "DEN-O LINER",    thumb: "assets/thumbs/059_DEN-O_LINER.jpg",         backThumb: "assets/backs/back_v2_051.jpg", color: "#fb7185" },
+    kiva:   { url: "assets/sfx/card_050.m4a", drumEnd: 0.86, suffixStart: 1.480, suffixDur: 0.80, name: "KIVA EMPEROR",   thumb: "assets/thumbs/050_KIVA_EMPEROR.jpg",        backThumb: "assets/backs/back_v2_045.jpg", color: "#facc15" }
   };
 
   const NEO_FINAL_SUMMON_MAP = {
-    w:      { url: "assets/sfx/card_026.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 2.78, name: "W XTREME",       thumb: "assets/thumbs/026_W_X.jpg",                 color: "#22c55e" },
-    ooo:    { url: "assets/sfx/card_030.m4a", drumEnd: 0.86, suffixStart: 2.170, suffixDur: 1.42, name: "OOO PUTOTYRA",   thumb: "assets/thumbs/030_OOO_PUTOTYRA.jpg",        color: "#a855f7" },
-    fourze: { url: "assets/sfx/card_022.m4a", drumEnd: 0.86, suffixStart: 1.850, suffixDur: 1.90, name: "FOURZE COSMIC",  thumb: "assets/thumbs/022_FOURZE_COSMICSTATES.jpg", color: "#38bdf8" },
-    wizard: { url: "assets/sfx/card_019.m4a", drumEnd: 0.86, suffixStart: 1.850, suffixDur: 1.78, name: "WIZARD INFINITY",thumb: "assets/thumbs/019_WIZARD_INFINITY.jpg",     color: "#00e5ff" },
-    gaim:   { url: "assets/sfx/card_016.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 1.65, name: "GAIM KIWAMI",    thumb: "assets/thumbs/016_GAIM_KIWAMI.jpg",         color: "#f8fafc" },
-    drive:  { url: "assets/sfx/card_013.m4a", drumEnd: 0.86, suffixStart: 2.085, suffixDur: 1.70, name: "DRIVE TRIDORON", thumb: "assets/thumbs/013_DRIVE_TYPE.jpg",          color: "#ef4444" },
-    ghost:  { url: "assets/sfx/card_010.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 2.12, name: "GHOST MUGEN",    thumb: "assets/thumbs/010_GHOST_MUGEN.jpg",         color: "#f0abfc" },
-    ex_aid: { url: "assets/sfx/card_007.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 1.86, name: "EX-AID MUTEKI",  thumb: "assets/thumbs/007_EX-AID_MUTEKI.jpg",       color: "#facc15" },
-    build:  { url: "assets/sfx/card_004.m4a", drumEnd: 0.86, suffixStart: 2.015, suffixDur: 1.60, name: "BUILD GENIUS",   thumb: "assets/thumbs/004_BUILD_GENIUS.jpg",        color: "#60a5fa" }
+    w:      { url: "assets/sfx/card_026.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 2.78, name: "W XTREME",       thumb: "assets/thumbs/026_W_X.jpg",                 backThumb: "assets/backs/back_v2_026.jpg", color: "#22c55e" },
+    ooo:    { url: "assets/sfx/card_030.m4a", drumEnd: 0.86, suffixStart: 2.170, suffixDur: 1.42, name: "OOO PUTOTYRA",   thumb: "assets/thumbs/030_OOO_PUTOTYRA.jpg",        backThumb: "assets/backs/back_v2_030.jpg", color: "#a855f7" },
+    fourze: { url: "assets/sfx/card_022.m4a", drumEnd: 0.86, suffixStart: 1.850, suffixDur: 1.90, name: "FOURZE COSMIC",  thumb: "assets/thumbs/022_FOURZE_COSMICSTATES.jpg", backThumb: "assets/backs/back_v2_022.jpg", color: "#38bdf8" },
+    wizard: { url: "assets/sfx/card_019.m4a", drumEnd: 0.86, suffixStart: 1.850, suffixDur: 1.78, name: "WIZARD INFINITY",thumb: "assets/thumbs/019_WIZARD_INFINITY.jpg",     backThumb: "assets/backs/back_v2_019.jpg", color: "#00e5ff" },
+    gaim:   { url: "assets/sfx/card_016.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 1.65, name: "GAIM KIWAMI",    thumb: "assets/thumbs/016_GAIM_KIWAMI.jpg",         backThumb: "assets/backs/back_v2_016.jpg", color: "#f8fafc" },
+    drive:  { url: "assets/sfx/card_013.m4a", drumEnd: 0.86, suffixStart: 2.085, suffixDur: 1.70, name: "DRIVE TRIDORON", thumb: "assets/thumbs/013_DRIVE_TYPE.jpg",          backThumb: "assets/backs/back_v2_013.jpg", color: "#ef4444" },
+    ghost:  { url: "assets/sfx/card_010.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 2.12, name: "GHOST MUGEN",    thumb: "assets/thumbs/010_GHOST_MUGEN.jpg",         backThumb: "assets/backs/back_v2_010.jpg", color: "#f0abfc" },
+    ex_aid: { url: "assets/sfx/card_007.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 1.86, name: "EX-AID MUTEKI",  thumb: "assets/thumbs/007_EX-AID_MUTEKI.jpg",       backThumb: "assets/backs/back_v2_007.jpg", color: "#facc15" },
+    build:  { url: "assets/sfx/card_004.m4a", drumEnd: 0.86, suffixStart: 2.015, suffixDur: 1.60, name: "BUILD GENIUS",   thumb: "assets/thumbs/004_BUILD_GENIUS.jpg",        backThumb: "assets/backs/back_v2_004.jpg", color: "#60a5fa" }
   };
 
   let ktouchVoiceToken = 0;
@@ -1870,7 +1870,7 @@
       const vfxItems = specs.map((s, idx) => {
         const triggerAtSec = baseStartSec + idx * stepGapSec;
         scheduleHudStep(s, triggerAtSec * 1000, idx);
-        return { id: s.id, name: s.name, color: s.color, triggerAtSec };
+        return { id: s.id, name: s.name, color: s.color, backThumb: s.backThumb || "", triggerAtSec };
       });
       const totalSec = Math.max(3.6, baseStartSec + specs.length * stepGapSec + 1.55);
       if (driver3D && driver3D.startCompleteSummonAnim) {
@@ -1966,7 +1966,7 @@
       lastSrc = sSrc;
 
       const triggerAtSec = Math.max(0, cursor - t0);
-      vfxItems.push({ id: spec.id, name: spec.name, color: spec.color, triggerAtSec });
+      vfxItems.push({ id: spec.id, name: spec.name, color: spec.color, backThumb: spec.backThumb || "", triggerAtSec });
       scheduleHudStep(spec, triggerAtSec * 1000, idx);
 
       cursor += suffixDur + 0.075;
