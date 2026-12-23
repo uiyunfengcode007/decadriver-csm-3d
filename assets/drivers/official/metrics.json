@@ -1,0 +1,32 @@
+{
+  "classic": {
+    "width": 1200,
+    "height": 480,
+    "pivotX": 600,
+    "pivotY": 240,
+    "rLens": 83,
+    "geom": {
+      "maxHalfW": 226,
+      "cornerHalfW": 176.28,
+      "topHalfH": 184,
+      "botHalfH": 196,
+      "diagLim": 272.46240000000006
+    },
+    "slidePx": 72
+  },
+  "neo": {
+    "width": 1200,
+    "height": 480,
+    "pivotX": 600,
+    "pivotY": 240,
+    "rLens": 88,
+    "geom": {
+      "maxHalfW": 228.16666666666666,
+      "cornerHalfW": 177.97,
+      "topHalfH": 184,
+      "botHalfH": 196,
+      "diagLim": 273.73185
+    },
+    "slidePx": 72
+  }
+}

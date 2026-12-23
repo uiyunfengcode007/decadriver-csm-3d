@@ -1,0 +1,10 @@
+# Unused raw Blender/source files (not needed at runtime)
+assets/models/raw/
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/
+.idea/
