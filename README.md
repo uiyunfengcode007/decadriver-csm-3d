@@ -26,6 +26,9 @@ python -m http.server 8765
 
 然后在浏览器访问 `http://127.0.0.1:8765/` 即可。
 
-## 致谢与声明
+## 建模借用与致谢声明
 - 本项目为非商业粉丝自制交互演示作品，仅供学习与交流使用。
-- 基础 Decadriver 3D 模型基于 CC-BY-4.0 协议素材（原作者 Ahbangkun）二次精修与驱动绑定。
+- 3D 模型借用并基于以下 CC-BY-4.0 原作者的建模二次改造（完整来源链接与修改详情请见 **[MODEL_CREDITS.md](./MODEL_CREDITS.md)**）：
+  - **Ahbangkun**：`Decadriver`、`The Ride Booker`（Sketchfab / CC-BY-4.0）
+  - **keikeiko2004**：`K-touch with no text`（Sketchfab / CC-BY-4.0）
+  - **Three.js**：3D WebGL 渲染引擎（MIT License）
