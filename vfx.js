@@ -34,7 +34,11 @@ class DecadeVFX {
     this.quality = level === "lite" || level === "cinema" ? level : "standard";
     if (this.quality === "lite") {
       this.particles = [];
+      this.shockwaves = [];
       this.buildup = null;
+    } else if (this.quality === "standard") {
+      this.particles = [];
+      this.shockwaves = [];
     }
   }
 
@@ -119,7 +123,7 @@ class DecadeVFX {
   }
 
   spawnBurst(color, count = 28, speed = 6.5, originYOffset = 0, ringStartRadius = 64) {
-    if (this.quality === "lite") return;
+    if (this.quality !== "cinema") return;
     const n = Math.round(count * this.getIntensityScale());
     for (let i = 0; i < n; i++) {
       const ang = Math.random() * Math.PI * 2;
@@ -169,7 +173,7 @@ class DecadeVFX {
       strength: 0.82 * this.getIntensityScale(),
       widthScale: 0.72
     });
-    if (this.quality !== "lite" && prefixType !== "far" && prefixType !== "fkaf") {
+    if (this.quality === "cinema" && prefixType !== "far" && prefixType !== "fkaf") {
       this.shockwaves.push({
         r: 92,
         maxR: 360,
@@ -196,9 +200,10 @@ class DecadeVFX {
     const cardName = (meta && meta.cardName ? String(meta.cardName).toUpperCase() : "");
     const isDecadeMain = cardName === "DECADE" || cardName.includes("COMPLETE") || pt === "fkaf";
 
+    const baseDur = pt === "far" || pt === "ffr" || pt === "fkaf" ? 2.45 : 1.85;
     this.climax = {
       t: 0,
-      dur: pt === "far" || pt === "ffr" || pt === "fkaf" ? 2.45 : 1.85,
+      dur: this.quality === "standard" ? (pt === "far" || pt === "ffr" || pt === "fkaf" ? 4.8 : 4.2) : baseDur,
       slamAt: 0.34,
       slammed: false,
       color: accentColor || "#e6005c",
@@ -225,7 +230,7 @@ class DecadeVFX {
       strength: 0.95 * this.getIntensityScale(),
       widthScale: 0.92
     });
-    if (this.quality !== "lite") {
+    if (this.quality === "cinema") {
       this.shockwaves.push({ r: 85, maxR: 480, alpha: 0.78, color: "#ff006e", lw: 5 });
       this.shockwaves.push({ r: 65, maxR: 380, alpha: 0.62, color: "#00f5ff", lw: 3 });
       this.spawnBurst("#ff006e", 26, 8.5, 0, 95);
@@ -249,7 +254,7 @@ class DecadeVFX {
       strength: 0.88 * this.getIntensityScale(),
       widthScale: 0.68
     });
-    if (this.quality !== "lite") {
+    if (this.quality === "cinema") {
       this.shockwaves.push({ r: 70, maxR: 390, alpha: 0.72, color: "#38ff8c", lw: 4 });
       this.spawnBurst("#38ff8c", 22, 6.8, 0, 75);
       this.spawnBurst(accentColor || "#ff006e", 16, 6.0, 0, 90);
@@ -267,7 +272,7 @@ class DecadeVFX {
 
   // Draw vertical CMY Dimensional Wall strictly on outer left/right flanks so center 3D driver stays crisp!
   drawEdgeDimensionalCurtain(progress, intensity, singleAccent = null) {
-    if (this.quality === "lite" || intensity <= 0.01) return;
+    if (this.quality !== "cinema" || intensity <= 0.01) return;
     const ctx = this.ctx;
     const scale = this.getIntensityScale();
     ctx.save();
@@ -452,7 +457,7 @@ class DecadeVFX {
           strength: 0.92 * this.getIntensityScale(),
           widthScale: 0.85
         });
-        if (this.quality !== "lite") {
+        if (this.quality === "cinema") {
           if (c.prefixType !== "far" && c.prefixType !== "fkaf") {
             this.shockwaves.push({ r: 96, maxR: 460, alpha: 0.72, color: primaryCol, lw: 4.5 });
             this.shockwaves.push({ r: 72, maxR: 340, alpha: 0.55, color: isGold ? "#ffe870" : "#00f5ff", lw: 2.5 });
@@ -462,8 +467,8 @@ class DecadeVFX {
         }
       }
 
-      // Signature CMY Triple Afterimage Convergence (ONLY on outer flanks -> slams cleanly into buckle for Decade cards!)
-      if (c.layers && this.quality !== "lite" && c.t < c.slamAt + 0.24) {
+      // Signature CMY Triple Afterimage Convergence: Cinema mode ONLY (Standard stays pure center-outward growth!)
+      if (c.layers && this.quality === "cinema" && c.t < c.slamAt + 0.24) {
         ctx.save();
         ctx.globalCompositeOperation = "lighter";
         if (c.t < c.slamAt) {
@@ -481,7 +486,15 @@ class DecadeVFX {
         const post = Math.min(1, (c.t - c.slamAt) / (c.dur - c.slamAt));
         const fade = Math.max(0, 1 - post);
         this.drawEdgeDimensionalCurtain(post * 1.9, fade * 0.75, isGold ? "rgba(255,180,30," : null);
-        this.drawOuterRiderAura(isGold ? "#ffa818" : c.color, fade * 0.85, c.t);
+        // In Standard mode: subtle outer aura peak synchronized with 3D ray tip flash ("最后再亮一下")
+        let auraStrength = fade * 0.85;
+        if (this.quality === "standard") {
+          const tipPeak = c.isDecadeMain ? 1.45 : 1.75;
+          const dist = Math.abs(c.t - tipPeak);
+          const pulse = dist < 0.28 ? Math.pow(1 - dist / 0.28, 1.8) : 0;
+          auraStrength = fade * 0.28 + pulse * 0.62;
+        }
+        this.drawOuterRiderAura(isGold ? "#ffa818" : c.color, auraStrength, c.t);
       }
 
       if (c.t >= c.dur) {

@@ -46,8 +46,8 @@ export const CLASSIC_GRID = [
  */
 export const NEO_GRID = [
   { id: "w",        row: 0, col: 0, num: "11", name: "W (DOUBLE)", color: "#22c55e", action: "toggle" },
-  { id: "wizard",   row: 0, col: 1, num: "14", name: "WIZARD",     color: "#f43f5e", action: "toggle" },
-  { id: "gaim",     row: 0, col: 2, num: "15", name: "GAIM",       color: "#fb923c", action: "toggle" },
+  { id: "gaim",     row: 0, col: 1, num: "15", name: "GAIM",       color: "#fb923c", action: "toggle" },
+  { id: "wizard",   row: 0, col: 2, num: "14", name: "WIZARD",     color: "#f43f5e", action: "toggle" },
   { id: "final_f",  row: 0, col: 3, num: "F",  name: "FINAL (F)",  color: "#e6005c", action: "final", isActivate: true },
   { id: "ooo",      row: 1, col: 0, num: "12", name: "OOO",        color: "#eab308", action: "toggle" },
   { id: "ghost",    row: 1, col: 1, num: "17", name: "GHOST",      color: "#fdba74", action: "toggle" },
@@ -97,7 +97,9 @@ const ERA_CONFIG = {
     glbUrl: "./assets/models/decadriver_complete21.glb?v=20261222s4b",
     grid: NEO_GRID,
     requiredCount: 11,
-    crop: { u0: 0.4430, u1: 0.8943, v0: 0.2524, v1: 0.7571 },
+    // Exact 1:1 UV projection of touchOverlay (0.784x0.570 at 0,0) onto slidingCardMesh (1.6675x1.144 at -0.2785,+0.0057)
+    // Eliminates pixel offset / scale ghosting ("重影") between lit LED crests and the physical K-Touch 21 card!
+    crop: { u0: 0.43193, u1: 0.90210, v0: 0.25586, v1: 0.75411 },
     frontUrl: "assets/textures/ktouch21_card_front.png?v=20261222s4b",
     backUrl: null, // Official DX K-Touch 21 PET card has no separate back art -> horizontally mirrored darkened front!
     rotateFront90CW: false,
@@ -767,7 +769,8 @@ export class CompleteBeltController {
               rig.overlayMat
             );
             rig.touchOverlay.name = `ktouch_touch_overlay_${rig.era}`;
-            rig.touchOverlay.position.set(0, 0, 0.218);
+            // Sit tightly 0.0025 in front of physical card front face (0.209) to eliminate angled-view parallax ghosting
+            rig.touchOverlay.position.set(0, 0, 0.2115);
             rig.touchOverlay.userData.isKTouchScreen = true;
             ktouchRoot.add(rig.touchOverlay);
           }

@@ -1561,6 +1561,7 @@
   const CLASSIC_KTOUCH_CANCEL_URL = "assets/sfx/ktouch/ktouch_cancel.wav";
   const CLASSIC_KTOUCH_INSERT_URL = "assets/sfx/ktouch/ktouch_card_insert.wav";
   const CLASSIC_PREFIX_KAMEN_URL = "assets/sfx/prefix_kamen.m4a";
+  const CLASSIC_DECADE_FAR_URL = "assets/sfx/card_043.m4a";
   const NEO_KTOUCH_ACTIVATE_URL = "assets/sfx/ktouch/ktouch21_activate.wav?v=20261222s4c";
   const NEO_KTOUCH_FULL_URL = "assets/sfx/ktouch/ktouch21_full.wav?v=20261222s4c";
   const NEO_KTOUCH_ZEROTWO_URL = "assets/sfx/ktouch/ktouch21_zerotwo.wav?v=20261222s4c";
@@ -1648,6 +1649,7 @@
       CLASSIC_KTOUCH_CANCEL_URL,
       CLASSIC_KTOUCH_INSERT_URL,
       CLASSIC_PREFIX_KAMEN_URL,
+      CLASSIC_DECADE_FAR_URL,
       ...Object.values(voiceMap).map((v) => v.url),
       ...Object.values(summonMap).map((v) => v.url)
     ]);
@@ -1865,7 +1867,7 @@
     };
 
     if (!audio.soundEnabled) {
-      const stepGapSec = 0.88;
+      const stepGapSec = vfxQuality === "standard" ? 1.18 : 0.88;
       const baseStartSec = 0.55;
       const vfxItems = specs.map((s, idx) => {
         const triggerAtSec = baseStartSec + idx * stepGapSec;
@@ -1969,7 +1971,11 @@
       vfxItems.push({ id: spec.id, name: spec.name, color: spec.color, backThumb: spec.backThumb || "", triggerAtSec });
       scheduleHudStep(spec, triggerAtSec * 1000, idx);
 
-      cursor += suffixDur + 0.075;
+      // In Standard mode, pace audio cue spacing to match the summon symbol's skeleton->fill->flash reveal (~1.18s min)
+      const stepGap = vfxQuality === "standard"
+        ? Math.max(suffixDur + 0.14, 1.18)
+        : (suffixDur + 0.075);
+      cursor += stepGap;
     });
 
     audio.activeSource = lastSrc;
@@ -1982,7 +1988,12 @@
     }
     syncVFXOrigin();
     if (driver3D && driver3D.triggerVFXFinalFormSummon) {
-      driver3D.triggerVFXFinalFormSummon({ items: vfxItems, durationSec: totalDur }, era);
+      // Lock summon symbol reveal clock directly to Web Audio hardware clock -> ZERO cumulative drift!
+      driver3D.triggerVFXFinalFormSummon({
+        items: vfxItems,
+        durationSec: totalDur,
+        getElapsed: () => (ctx && ctx.state === "running" ? Math.max(0, ctx.currentTime - t0) : null)
+      }, era);
     }
     vfx.triggerSummonAtmosphere(first.color, totalDur);
 
@@ -2445,7 +2456,7 @@
               : info.tile.action === "cancel"
                 ? "（取消当前召唤选择）"
                 : info.tile.action === "activate"
-                  ? "（完全形态语音）"
+                  ? "（帝骑最终攻击驾驭音效）"
                   : info.tile.noSummon
                     ? "（点击播放独立语音）"
                     : "（召唤模式 · 可多选骑士后按 F 依次召唤，重复自动舍弃）";
@@ -2547,8 +2558,11 @@
           return;
         }
         if (res.action === "complete_decade") {
-          playKTouchVoice("decade", { withTouchPip: true, era: "classic" });
-          setAnnouncement("COMPLETE FORM", "FINAL KAMEN RIDE — DECADE!");
+          stopKTouchStandbyRing();
+          stopKTouchTouchChime();
+          audio.stopActiveCue();
+          audio.playClipUrl(CLASSIC_DECADE_FAR_URL, 0, "FINAL ATTACK RIDE — DECADE");
+          setAnnouncement("FINAL ATTACK RIDE", "DECADE!（仅音效）");
           return;
         }
 
