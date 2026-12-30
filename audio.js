@@ -75,7 +75,15 @@ class DecadriverAudio {
     this.audioBuffer = null;
     this.loadingPromise = null;
     this.preloadCorePromise = null;
-    this.sfxCache = new Map();
+    this.sfxCache = new Map(); // url -> { promise, buffer, bytes, pinned }
+    this.pinnedUrls = new Set([
+      ...Object.values(GLOBAL_SFX),
+      ...Object.values(PREFIX_SFX).map((p) => p.url)
+    ]);
+    this.sfxCacheBytes = 0;
+    const devMem = (typeof navigator !== "undefined" && navigator.deviceMemory) ? Number(navigator.deviceMemory) : 8;
+    this.maxSfxCacheBytes = (devMem > 0 && devMem <= 4 ? 24 : 48) * 1024 * 1024;
+    this._wasRunningBeforeBg = false;
     this.activeSource = null;
     this.activeNodes = [];
     this.activeMeta = null;
@@ -107,24 +115,100 @@ class DecadriverAudio {
     return this.ctx ? this.ctx.currentTime : performance.now() / 1000;
   }
 
+  pinSfxUrl(url) {
+    if (!url) return;
+    this.pinnedUrls.add(url);
+    const entry = this.sfxCache.get(url);
+    if (entry) entry.pinned = true;
+  }
+
+  _updateDiagAudioBytes() {
+    if (typeof window !== "undefined" && window.__dcdDiag) {
+      const m4sBytes = this.audioBuffer ? (this.audioBuffer.length * this.audioBuffer.numberOfChannels * 4) : 0;
+      const totalMB = (this.sfxCacheBytes + m4sBytes) / (1024 * 1024);
+      window.__dcdDiag.setMeta("audioMB", totalMB.toFixed(1));
+    }
+  }
+
+  _evictSfxLru(excludeUrl) {
+    if (this.sfxCacheBytes <= this.maxSfxCacheBytes) return;
+    const activeBuffers = new Set();
+    for (let i = 0; i < this.activeNodes.length; i++) {
+      const src = this.activeNodes[i] && this.activeNodes[i].source;
+      if (src && src.buffer) activeBuffers.add(src.buffer);
+    }
+    for (let i = 0; i < this.standbyNodes.length; i++) {
+      const src = this.standbyNodes[i] && this.standbyNodes[i].source;
+      if (src && src.buffer) activeBuffers.add(src.buffer);
+    }
+    for (const [k, entry] of this.sfxCache.entries()) {
+      if (this.sfxCacheBytes <= this.maxSfxCacheBytes) break;
+      if (k === excludeUrl || entry.pinned || !entry.buffer) continue;
+      if (activeBuffers.has(entry.buffer)) continue;
+      this.sfxCacheBytes = Math.max(0, this.sfxCacheBytes - entry.bytes);
+      this.sfxCache.delete(k);
+    }
+    this._updateDiagAudioBytes();
+  }
+
   async loadSfxBuffer(url) {
     if (!url) return null;
-    if (this.sfxCache.has(url)) return this.sfxCache.get(url);
+    if (this.sfxCache.has(url)) {
+      const existing = this.sfxCache.get(url);
+      // Refresh LRU recency
+      this.sfxCache.delete(url);
+      this.sfxCache.set(url, existing);
+      return existing.promise;
+    }
     const ctx = this.ensureContext();
     if (!ctx) return null;
-    const p = (async () => {
+    const entry = { promise: null, buffer: null, bytes: 0, pinned: this.pinnedUrls.has(url) };
+    entry.promise = (async () => {
       try {
         const fetchUrl = url.includes("?") ? url : `${url}?v=20261217a`;
         const res = await fetch(fetchUrl);
-        if (!res.ok) return null;
+        if (!res.ok) {
+          if (this.sfxCache.get(url) === entry) this.sfxCache.delete(url);
+          return null;
+        }
         const arr = await res.arrayBuffer();
-        return await ctx.decodeAudioData(arr);
-      } catch {
+        const decoded = await ctx.decodeAudioData(arr);
+        if (!decoded) {
+          if (this.sfxCache.get(url) === entry) this.sfxCache.delete(url);
+          return null;
+        }
+        entry.buffer = decoded;
+        entry.bytes = decoded.length * decoded.numberOfChannels * 4;
+        this.sfxCacheBytes += entry.bytes;
+        this._evictSfxLru(url);
+        this._updateDiagAudioBytes();
+        return decoded;
+      } catch (_e) {
+        if (this.sfxCache.get(url) === entry) this.sfxCache.delete(url);
         return null;
       }
     })();
-    this.sfxCache.set(url, p);
-    return p;
+    this.sfxCache.set(url, entry);
+    return entry.promise;
+  }
+
+  warmupCore() {
+    this.ensureContext();
+    return this.preloadCoreSfx();
+  }
+
+  suspendForBackground() {
+    if (this.ctx && this.ctx.state === "running") {
+      this._wasRunningBeforeBg = true;
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  resumeFromBackground() {
+    if (this.ctx && this._wasRunningBeforeBg && this.ctx.state === "suspended") {
+      this._wasRunningBeforeBg = false;
+      this.ctx.resume().catch(() => {});
+    }
   }
 
   preloadCoreSfx() {
@@ -153,9 +237,11 @@ class DecadriverAudio {
         const arr = await res.arrayBuffer();
         const decoded = await ctx.decodeAudioData(arr);
         this.audioBuffer = decoded;
+        this._updateDiagAudioBytes();
         if (this.onStatusChange) this.onStatusChange("ready", "原声已激活 (CSM)");
         return decoded;
-      } catch {
+      } catch (_e) {
+        this.loadingPromise = null;
         if (this.onStatusChange) this.onStatusChange("fallback", "合成音效模式");
         return null;
       }
@@ -182,7 +268,7 @@ class DecadriverAudio {
           } else {
             item.source.stop();
           }
-        } catch {
+        } catch (_e) {
           // ignore already stopped
         }
       }
@@ -191,7 +277,7 @@ class DecadriverAudio {
     if (this.activeSource) {
       try {
         this.activeSource.stop();
-      } catch {
+      } catch (_e) {
         // ignore
       }
       this.activeSource = null;
@@ -441,7 +527,7 @@ class DecadriverAudio {
           } else {
             item.source.stop();
           }
-        } catch {
+        } catch (_e) {
           // ignore
         }
       }
@@ -450,7 +536,7 @@ class DecadriverAudio {
   }
 
   resolveCueForCard(card, driverMode) {
-    let cueIdx = card.cueIndex ?? 2;
+    let cueIdx = (card && card.cueIndex !== undefined && card.cueIndex !== null) ? card.cueIndex : 2;
     if (card.cardName === "DECADE 神主牌") {
       cueIdx = driverMode === "neo" ? 39 : 38;
     } else if (driverMode === "neo" && card.cardName === "DECADE") {
@@ -465,9 +551,18 @@ class DecadriverAudio {
     this.stopStandbyLoop();
     this.stopActiveCue();
 
-    // Neo Complete 21 switches to Complete 21 audio when in Neo driver mode
+    // Neo Complete 21 switches to Complete 21 audio when in Neo driver mode (use dedicated wav first to avoid decoding 167MB audio.m4s!)
     if (card && card.cardName === "DECADE 神主牌" && driverMode === "neo") {
       const cue21 = AUDIO_CUES[39];
+      const handle21Wav = await this.playClipUrl("assets/sfx/ktouch/ktouch21_full.wav?v=20261222s4c", offsetSec, "DECADE 神主牌 21 (推合变身)");
+      if (handle21Wav) {
+        return {
+          startCtxTime: handle21Wav.startCtxTime,
+          climaxDelay: Math.max(0.25, cue21.climaxAt - offsetSec),
+          duration: handle21Wav.duration,
+          cue: cue21
+        };
+      }
       const start21 = Math.max(cue21.start, Math.min(cue21.end - 0.5, cue21.start + offsetSec));
       const dur21 = Math.max(0.5, cue21.end - start21);
       const handle21 = await this.playCueRange(start21, dur21, cue21.id, "DECADE 神主牌 21 (推合变身)");
@@ -482,8 +577,66 @@ class DecadriverAudio {
     }
 
     if (card && card.sfx) {
-      const baseClose = card.sfxCloseAt ?? 0;
+      const cardIdx = Number(card.index);
+      const baseClose = (card.sfxCloseAt !== undefined && card.sfxCloseAt !== null) ? card.sfxCloseAt : 0;
       const safeOff = Math.max(0, baseClose + offsetSec);
+      const part2Url = card.sfxPart2 || (cardIdx === 129 ? "assets/sfx/card_129_part2.ogg" : null);
+
+      // 1) Grand Zi-O (#129): Seamlessly chain Part 1 (28s 19-Rider Watch Calls) + Part 2 (34.5s "GRAND TIME! ... IWAE! KAMEN RIDER GRAND ZI-O!")
+      if (part2Url) {
+        const [buf1, buf2] = await Promise.all([
+          this.loadSfxBuffer(card.sfx),
+          this.loadSfxBuffer(part2Url)
+        ]);
+        const ctx = this.ensureContext();
+        if (ctx && buf1 && buf2) {
+          const t0 = ctx.currentTime + 0.01;
+          const p1Start = Math.max(0, Math.min(buf1.duration - 0.1, safeOff));
+          const p1Dur = Math.max(0.1, buf1.duration - p1Start);
+          const overlap = 0.14;
+          const t2 = t0 + Math.max(0.05, p1Dur - overlap);
+          const totalDur = (t2 - t0) + buf2.duration;
+
+          const s1 = ctx.createBufferSource();
+          s1.buffer = buf1;
+          const g1 = ctx.createGain();
+          g1.gain.setValueAtTime(0.001, t0);
+          g1.gain.linearRampToValueAtTime(1.0, t0 + 0.012);
+          g1.gain.setValueAtTime(1.0, Math.max(t0 + 0.02, t2));
+          g1.gain.linearRampToValueAtTime(0.001, t2 + overlap);
+          s1.connect(g1); g1.connect(ctx.destination);
+          s1.start(t0, p1Start, p1Dur);
+
+          const s2 = ctx.createBufferSource();
+          s2.buffer = buf2;
+          const g2 = ctx.createGain();
+          g2.gain.setValueAtTime(0.001, t2);
+          g2.gain.linearRampToValueAtTime(1.0, t2 + 0.04);
+          g2.gain.setValueAtTime(1.0, Math.max(t2 + 0.05, t0 + totalDur - 0.04));
+          g2.gain.linearRampToValueAtTime(0.001, t0 + totalDur);
+          s2.connect(g2); g2.connect(ctx.destination);
+          s2.start(t2, 0, buf2.duration);
+
+          this.activeNodes.push({ source: s1, gain: g1 }, { source: s2, gain: g2 });
+          this.activeSource = s2;
+          this.activeMeta = { cueId: null, label: `${card.cardName} (完整推合变身)`, startCtxTime: t0, duration: totalDur };
+          this.progressTimer = setInterval(() => {
+            if (!this.activeMeta || !this.ctx) return;
+            const elapsed = Math.min(totalDur, Math.max(0, this.ctx.currentTime - t0));
+            if (this.onProgress) this.onProgress(this.activeMeta.label, elapsed, totalDur);
+          }, 50);
+          s2.onended = () => { if (this.activeSource === s2) this.stopActiveCue(); };
+
+          const climaxDelay = Math.max(0.25, (card.sfxClimax || 3.6) - safeOff);
+          return {
+            startCtxTime: t0,
+            climaxDelay,
+            duration: totalDur,
+            cue: { id: null, label: card.cardName, closeAt: baseClose, climaxAt: card.sfxClimax || 3.6 }
+          };
+        }
+      }
+
       const handle = await this.playClipUrl(card.sfx, safeOff, `${card.cardName} (推合变身)`);
       if (handle) {
         const climaxDelay = Math.max(0.25, (card.sfxClimax || 1.8) - safeOff);
@@ -540,13 +693,16 @@ class DecadriverAudio {
 
     // Cards with dedicated post-close SFX: assemble full CSM movie chain on hardware audio clock
     if (card && card.sfx) {
+      const cardIdx = Number(card.index);
+      const part2Url = card.sfxPart2 || (cardIdx === 129 ? "assets/sfx/card_129_part2.ogg" : null);
       const pInfo = PREFIX_SFX[card.prefixType || "kamen"] || PREFIX_SFX.kamen;
-      const [openBuf, insertBuf, prefixBuf, standbyBuf, cardBuf] = await Promise.all([
+      const [openBuf, insertBuf, prefixBuf, standbyBuf, cardBuf, part2Buf] = await Promise.all([
         this.loadSfxBuffer(GLOBAL_SFX.open),
         this.loadSfxBuffer(GLOBAL_SFX.insert),
         this.loadSfxBuffer(pInfo.url),
         this.loadSfxBuffer(GLOBAL_SFX.standby),
-        this.loadSfxBuffer(card.sfx)
+        this.loadSfxBuffer(card.sfx),
+        part2Url ? this.loadSfxBuffer(part2Url) : Promise.resolve(null)
       ]);
       const ctx = this.ensureContext();
       if (ctx && openBuf && insertBuf && prefixBuf && standbyBuf && cardBuf) {
@@ -557,8 +713,6 @@ class DecadriverAudio {
         const tStandby = tPrefix + prefixBuf.duration;
         const closeAt = (tStandby - t0) + standbyBuf.duration; // 1 full 1.20s standby cycle
         const tClose = t0 + closeAt;
-        const totalDur = closeAt + cardBuf.duration;
-        const climaxAt = closeAt + Math.max(0.4, card.sfxClimax || 1.8);
 
         const chain = [
           { buf: openBuf, when: t0, lbl: "拉开驱动器" },
@@ -568,15 +722,25 @@ class DecadriverAudio {
           { buf: cardBuf, when: tClose, lbl: `🎬 ${card.cardName} 推合变身` }
         ];
 
+        let totalDur = closeAt + cardBuf.duration;
+        if (part2Buf) {
+          const tPart2 = tClose + Math.max(0.05, cardBuf.duration - 0.14);
+          chain.push({ buf: part2Buf, when: tPart2, lbl: `🎬 ${card.cardName} 完整后段` });
+          totalDur = (tPart2 - t0) + part2Buf.duration;
+        }
+        const climaxAt = closeAt + Math.max(0.4, card.sfxClimax || 1.8);
+
         let lastSrc = null;
         for (const step of chain) {
           const src = ctx.createBufferSource();
           src.buffer = step.buf;
+          if (step.rate) src.playbackRate.setValueAtTime(step.rate, step.when);
           const g = ctx.createGain();
-          g.gain.setValueAtTime(1.0, step.when);
+          g.gain.setValueAtTime(step.gainVal || 1.0, step.when);
           src.connect(g);
           g.connect(ctx.destination);
-          src.start(step.when);
+          if (step.dur) src.start(step.when, 0, step.dur);
+          else src.start(step.when);
           this.activeNodes.push({ source: src, gain: g });
           lastSrc = src;
         }

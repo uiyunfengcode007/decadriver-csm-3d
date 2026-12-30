@@ -5,7 +5,8 @@ class DecadeVFX {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this._isMobile = Boolean(window.AndroidHaptics) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+    this.dpr = this._isMobile ? 1 : Math.min(2, window.devicePixelRatio || 1);
     this.w = window.innerWidth;
     this.h = window.innerHeight;
 
@@ -26,8 +27,28 @@ class DecadeVFX {
     this.resize();
     window.addEventListener("resize", () => this.resize());
     this.initAmbient();
+    this._paused = false;
+    this._rafId = null;
+    this._lastDrawNow = 0;
+    this._externalSync = false;
+    window.__decadeVfx = this;
     this.loop = this.loop.bind(this);
-    requestAnimationFrame(this.loop);
+    this._rafId = requestAnimationFrame(this.loop);
+  }
+
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (this._paused === next) return;
+    this._paused = next;
+    if (next) {
+      if (this._rafId) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+    } else if (!this._rafId) {
+      this.lastNow = performance.now();
+      this._rafId = requestAnimationFrame(this.loop);
+    }
   }
 
   setQuality(level) {
@@ -42,14 +63,14 @@ class DecadeVFX {
     }
   }
 
-  getIntensityScale() {
+  getIntensityScale(cinemaCustom = false) {
     if (this.quality === "lite") return 0.35;
-    if (this.quality === "cinema") return 1.25;
+    if (this.quality === "cinema") return cinemaCustom ? 1.05 : 0.35;
     return 0.85;
   }
 
   resize() {
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
+    this.dpr = this._isMobile ? 1 : Math.min(2, window.devicePixelRatio || 1);
     this.w = window.innerWidth;
     this.h = window.innerHeight;
     this.canvas.width = Math.floor(this.w * this.dpr);
@@ -124,7 +145,7 @@ class DecadeVFX {
 
   spawnBurst(color, count = 28, speed = 6.5, originYOffset = 0, ringStartRadius = 64) {
     if (this.quality !== "cinema") return;
-    const n = Math.round(count * this.getIntensityScale());
+    const n = Math.round(count * this.getIntensityScale(true));
     for (let i = 0; i < n; i++) {
       const ang = Math.random() * Math.PI * 2;
       const spd = 2.0 + Math.random() * speed;
@@ -145,22 +166,12 @@ class DecadeVFX {
     }
   }
 
-  triggerInsertScan(_cardImg, accentColor = "#00f0c8", meta = null) {
-    const isGold = meta && (meta.prefixType === "far" || meta.prefixType === "ffr" || meta.prefixType === "fkaf");
-    const col = isGold ? "#ffb820" : (accentColor || "#ff1a66");
-    this.flares.push({
-      t: 0,
-      dur: 0.36,
-      x: this.originX,
-      y: this.originY - 76,
-      color: col,
-      strength: 0.45 * this.getIntensityScale(),
-      widthScale: 0.42
-    });
-    this.spawnBurst(col, 14, 4.0, -82, 26);
+  triggerInsertScan(_cardImg, _accentColor = "#00f0c8", _meta = null) {
+    // Card-insert standby VFX disabled across all quality tiers; effects begin on handle close-slam.
+    return;
   }
 
-  triggerCloseSlam(accentColor = "#ff006e", prefixType = "kamen") {
+  triggerCloseSlam(accentColor = "#ff006e", prefixType = "kamen", cinemaCustom = false) {
     const isFfr = prefixType === "ffr";
     const isGold = prefixType === "far" || prefixType === "fkaf";
     const flareColor = isFfr ? "#28ff78" : isGold ? "#ffaa18" : (accentColor || "#ff1860");
@@ -170,26 +181,19 @@ class DecadeVFX {
       x: this.originX,
       y: this.originY,
       color: flareColor,
-      strength: 0.82 * this.getIntensityScale(),
+      strength: 0.82 * this.getIntensityScale(cinemaCustom),
       widthScale: 0.72
     });
-    if (this.quality === "cinema" && prefixType !== "far" && prefixType !== "fkaf") {
-      this.shockwaves.push({
-        r: 92,
-        maxR: 360,
-        alpha: 0.65 * this.getIntensityScale(),
-        color: flareColor,
-        lw: 3.5
-      });
-    }
   }
 
   triggerBuildup(cardImg, accentColor = "#e6005c", durationSec = 2.0, meta = null) {
+    const cinemaCustom = Boolean(this.quality === "cinema" && meta && meta._cinemaCustom);
     this.buildup = {
       t: 0,
       dur: Math.max(0.4, durationSec),
       color: accentColor || "#e6005c",
       prefixType: (meta && meta.prefixType) || "kamen",
+      cinemaCustom,
       cardImg
     };
   }
@@ -200,17 +204,19 @@ class DecadeVFX {
     const cardName = (meta && meta.cardName ? String(meta.cardName).toUpperCase() : "");
     const isDecadeMain = cardName === "DECADE" || cardName.includes("COMPLETE") || pt === "fkaf";
 
-    const baseDur = pt === "far" || pt === "ffr" || pt === "fkaf" ? 2.45 : 1.85;
+    const cinemaCustom = Boolean(this.quality === "cinema" && meta && meta._cinemaCustom);
+    const baseDur = cinemaCustom ? 4.25 : (pt === "far" || pt === "ffr" || pt === "fkaf" ? 2.45 : 1.85);
     this.climax = {
       t: 0,
       dur: this.quality === "standard" ? (pt === "far" || pt === "ffr" || pt === "fkaf" ? 4.8 : 4.2) : baseDur,
       slamAt: 0.34,
       slammed: false,
-      color: accentColor || "#e6005c",
+      color: (cinemaCustom && meta._cinemaColor) || accentColor || "#e6005c",
       prefixType: pt,
+      cinemaCustom,
       isDecadeMain,
       isFinal: Boolean(isFinal || pt === "far" || pt === "fkaf"),
-      layers: isDecadeMain ? this.getCMYLayers(cardImg) : null
+      layers: null
     };
   }
 
@@ -227,16 +233,9 @@ class DecadeVFX {
       x: this.originX,
       y: this.originY,
       color: era === "neo" ? "#ff1888" : "#ff1a60",
-      strength: 0.95 * this.getIntensityScale(),
+      strength: 0.95 * this.getIntensityScale(false),
       widthScale: 0.92
     });
-    if (this.quality === "cinema") {
-      this.shockwaves.push({ r: 85, maxR: 480, alpha: 0.78, color: "#ff006e", lw: 5 });
-      this.shockwaves.push({ r: 65, maxR: 380, alpha: 0.62, color: "#00f5ff", lw: 3 });
-      this.spawnBurst("#ff006e", 26, 8.5, 0, 95);
-      this.spawnBurst("#00f5ff", 20, 7.5, 0, 95);
-      this.spawnBurst("#ffe600", 14, 6.5, 0, 95);
-    }
   }
 
   triggerSummonAtmosphere(accentColor = "#22c55e", durationSec = 4.2) {
@@ -251,14 +250,9 @@ class DecadeVFX {
       x: this.originX,
       y: this.originY,
       color: "#38ff8c",
-      strength: 0.88 * this.getIntensityScale(),
+      strength: 0.88 * this.getIntensityScale(false),
       widthScale: 0.68
     });
-    if (this.quality === "cinema") {
-      this.shockwaves.push({ r: 70, maxR: 390, alpha: 0.72, color: "#38ff8c", lw: 4 });
-      this.spawnBurst("#38ff8c", 22, 6.8, 0, 75);
-      this.spawnBurst(accentColor || "#ff006e", 16, 6.0, 0, 90);
-    }
   }
 
   clearEffects() {
@@ -313,11 +307,11 @@ class DecadeVFX {
     ctx.restore();
   }
 
-  // Subtle rider-themed outer vignette energy aura (inspired by Video 2 Hibiki purple flame finish, zero center washout!)
-  drawOuterRiderAura(colorHex, intensity, phase) {
-    if (this.quality === "lite" || intensity <= 0.01) return;
+  // Subtle rider-themed outer vignette energy aura (zero center washout; un-migrated cinema matches lite)
+  drawOuterRiderAura(colorHex, intensity, _phase, cinemaCustom = false) {
+    if (this.quality === "lite" || (this.quality === "cinema" && !cinemaCustom) || intensity <= 0.01) return;
     const ctx = this.ctx;
-    const scale = this.getIntensityScale();
+    const scale = this.getIntensityScale(cinemaCustom);
     const rInner = Math.min(this.w, this.h) * 0.28;
     const rOuter = Math.max(this.w, this.h) * 0.68;
 
@@ -331,21 +325,6 @@ class DecadeVFX {
     g.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, this.w, this.h);
-
-    // Subtle rising flame-like energy ribbons at left/right outer edges in cinema mode
-    if (this.quality === "cinema") {
-      ctx.globalAlpha = Math.min(0.28, intensity * 0.24);
-      for (const side of [-1, 1]) {
-        const bx = this.originX + side * (rInner * 1.18 + Math.sin(phase * 4 + side) * 24);
-        const rg = ctx.createRadialGradient(bx, this.originY + 30, 12, bx, this.originY - 30, 175);
-        rg.addColorStop(0, colorHex || "#e6005c");
-        rg.addColorStop(1, "rgba(0,0,0,0)");
-        ctx.fillStyle = rg;
-        ctx.beginPath();
-        ctx.arc(bx, this.originY, 175, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
     ctx.restore();
   }
 
@@ -406,7 +385,47 @@ class DecadeVFX {
   }
 
   loop(now) {
-    const dt = Math.min(0.05, (now - (this.lastNow || now)) / 1000);
+    if (this._paused) {
+      this._rafId = null;
+      return;
+    }
+    // On mobile, phase-lock 2D canvas drawing to Decadriver3D's exact rendered VSync
+    // so Android WebView composites 30Hz (active) / 15Hz (idle) instead of out-of-phase 60Hz!
+    if (this._isMobile && window.__decadriver3D && !window.__decadriver3D._paused && !window.__decadriver3D._contextLost) {
+      this._externalSync = true;
+      this._rafId = null;
+      return;
+    }
+    this._externalSync = false;
+    const isIdle2D = !this.buildup && !this.climax && !this.fusion && !this.summonAtmo &&
+      this.flares.length === 0 && this.shockwaves.length === 0 && this.particles.length === 0;
+    const minInterval = isIdle2D ? (this._isMobile ? 62 : 50) : (this._isMobile ? 28.5 : 0);
+    if (minInterval > 0 && (now - this._lastDrawNow) < minInterval) {
+      this._rafId = requestAnimationFrame(this.loop);
+      return;
+    }
+    this._drawFrame(now);
+    if (!this._paused) {
+      this._rafId = requestAnimationFrame(this.loop);
+    } else {
+      this._rafId = null;
+    }
+  }
+
+  renderSynced(now) {
+    if (this._paused) return;
+    this._externalSync = true;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._drawFrame(now);
+  }
+
+  _drawFrame(now) {
+    this._lastDrawNow = now;
+    const _v2dT0 = performance.now();
+    const dt = Math.min(0.06, (now - (this.lastNow || now)) / 1000);
     this.lastNow = now;
     const ctx = this.ctx;
 
@@ -426,20 +445,19 @@ class DecadeVFX {
       ctx.restore();
     }
 
-    // 2. Buildup Edge Dimensional Curtain (center strictly clear for 3D Hologram HUD!)
+    // 2. Buildup Outer Rider Aura (center strictly clear; un-migrated cinema matches lite)
     if (this.buildup) {
       const b = this.buildup;
       b.t += dt;
       const p = Math.min(1, b.t / b.dur);
       const isGold = b.prefixType === "far" || b.prefixType === "ffr" || b.prefixType === "fkaf";
-      this.drawEdgeDimensionalCurtain(p * 1.2, 0.22 + p * 0.42, isGold ? "rgba(255,180,30," : null);
-      this.drawOuterRiderAura(isGold ? "#ffaa18" : b.color, 0.18 + p * 0.35, b.t);
+      this.drawOuterRiderAura(isGold ? "#ffaa18" : b.color, 0.18 + p * 0.35, b.t, Boolean(b.cinemaCustom));
       if (b.t >= b.dur) {
         this.buildup = null;
       }
     }
 
-    // 3. Climax Atmosphere (CMY flanking convergence for Decade + crisp edge aura + anamorphic streak)
+    // 3. Climax Atmosphere (migrated cinema keeps subtle rider aura/burst; un-migrated cinema matches lite)
     if (this.climax) {
       const c = this.climax;
       c.t += dt;
@@ -454,47 +472,23 @@ class DecadeVFX {
           x: this.originX,
           y: this.originY,
           color: primaryCol,
-          strength: 0.92 * this.getIntensityScale(),
+          strength: 0.92 * this.getIntensityScale(c.cinemaCustom),
           widthScale: 0.85
         });
-        if (this.quality === "cinema") {
-          if (c.prefixType !== "far" && c.prefixType !== "fkaf") {
-            this.shockwaves.push({ r: 96, maxR: 460, alpha: 0.72, color: primaryCol, lw: 4.5 });
-            this.shockwaves.push({ r: 72, maxR: 340, alpha: 0.55, color: isGold ? "#ffe870" : "#00f5ff", lw: 2.5 });
-          }
-          this.spawnBurst(primaryCol, 22, 8.2, 0, 125);
-          this.spawnBurst(isGold ? "#ffe666" : "#00f5ff", 14, 7.0, 0, 125);
-        }
-      }
-
-      // Signature CMY Triple Afterimage Convergence: Cinema mode ONLY (Standard stays pure center-outward growth!)
-      if (c.layers && this.quality === "cinema" && c.t < c.slamAt + 0.24) {
-        ctx.save();
-        ctx.globalCompositeOperation = "lighter";
-        if (c.t < c.slamAt) {
-          const k = c.t / c.slamAt;
-          // Starts wide on left/right flanks and converges sharply inward to avoid sitting on top of the driver
-          const spread = (1 - Math.pow(k, 2.2)) * 320 + 60 * (1 - k);
-          const alpha = (0.52 + k * 0.28) * this.getIntensityScale() * 0.78;
-          this.drawGlitchCard(c.layers.cyan, this.originX - spread, this.originY, 0.95, 1.0, alpha, 10);
-          this.drawGlitchCard(c.layers.yellow, this.originX + spread, this.originY, 0.95, 1.0, alpha, 10);
-        }
-        ctx.restore();
       }
 
       if (c.t >= c.slamAt) {
         const post = Math.min(1, (c.t - c.slamAt) / (c.dur - c.slamAt));
         const fade = Math.max(0, 1 - post);
-        this.drawEdgeDimensionalCurtain(post * 1.9, fade * 0.75, isGold ? "rgba(255,180,30," : null);
         // In Standard mode: subtle outer aura peak synchronized with 3D ray tip flash ("最后再亮一下")
-        let auraStrength = fade * 0.85;
+        let auraStrength = fade * 0.58;
         if (this.quality === "standard") {
           const tipPeak = c.isDecadeMain ? 1.45 : 1.75;
           const dist = Math.abs(c.t - tipPeak);
           const pulse = dist < 0.28 ? Math.pow(1 - dist / 0.28, 1.8) : 0;
           auraStrength = fade * 0.28 + pulse * 0.62;
         }
-        this.drawOuterRiderAura(isGold ? "#ffa818" : c.color, auraStrength, c.t);
+        this.drawOuterRiderAura(isGold ? "#ffa818" : c.color, auraStrength, c.t, Boolean(c.cinemaCustom));
       }
 
       if (c.t >= c.dur) {
@@ -502,24 +496,23 @@ class DecadeVFX {
       }
     }
 
-    // 4. Complete / Complete 21 Fusion Curtain
+    // 4. Complete / Complete 21 Fusion Aura (un-migrated cinema matches lite)
     if (this.fusion) {
       const f = this.fusion;
       f.t += dt;
       const p = Math.min(1, f.t / f.dur);
       const fade = Math.max(0, 1 - p);
-      this.drawEdgeDimensionalCurtain(p * 2.1, fade * 0.85, null);
-      this.drawOuterRiderAura(f.color, fade * 0.78, f.t);
+      this.drawOuterRiderAura(f.color, fade * 0.78, f.t, false);
       if (f.t >= f.dur) this.fusion = null;
     }
 
-    // 5. Final Form Summon Emerald/Rider Edge Atmosphere
+    // 5. Final Form Summon Emerald/Rider Edge Atmosphere (un-migrated cinema matches lite)
     if (this.summonAtmo) {
       const s = this.summonAtmo;
       s.t += dt;
       const p = Math.min(1, s.t / s.dur);
       const fade = p < 0.15 ? p / 0.15 : Math.max(0, 1 - (p - 0.15) / 0.85);
-      this.drawOuterRiderAura(p < 0.25 ? "#38ff8c" : s.color, fade * 0.58, s.t);
+      this.drawOuterRiderAura(p < 0.25 ? "#38ff8c" : s.color, fade * 0.58, s.t, false);
       if (s.t >= s.dur) this.summonAtmo = null;
     }
 
@@ -582,7 +575,9 @@ class DecadeVFX {
       ctx.restore();
     }
 
-    requestAnimationFrame(this.loop);
+    if (window.__dcdPerf) {
+      window.__dcdPerf.addVfx2d(performance.now() - _v2dT0);
+    }
   }
 }
 

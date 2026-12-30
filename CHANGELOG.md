@@ -1,5 +1,29 @@
 # 更新日志（Changelog）
 
+## v1.2.0（2026-12-30）
+
+### 新增与优化
+- **高档（`cinema`）骑士专属全息 3D 特效系统**（新增 `vfx-cinema-3d.js`，联动 `vfx-3d.js`、`vfx.js`）
+  - 独立编排高档专属全息特效，覆盖昭和 15 骑士与平成旧十年（Kuuga～Kiva，含基础 / 形态 / 最终形态及 Clock Up 演出）。
+  - 新增专属特效贴图资源：Blade 黑桃 1～13 普/金卡与卡背（`assets/blade-cards/`）、OOO 核心硬币（`assets/ooo-medals/`）、Wizard / Infinity 魔法阵（`assets/textures/`）。
+  - 移动端启用降采样高斯光晕渲染（Quarter / Half-res halo）替代高开销 `shadowBlur`，兼顾霓虹发光质感与帧率。
+  - 插卡待机阶段关闭多余特效，演出统一在推合闭合瞬间爆发；引入 LRU 纹理/数据缓存上限与异步着色器预编译（`compileAsync`）。
+- **卡库扩展至 131 张与令和分类支持**（`assets/cards-data.json`、`cards.js`、`ktouch-3d.js`）
+  - 新增 **#129 GRAND ZI-O**（含二段音效）、**#130 ZERO-ONE**、**#131 ZERO-TWO** 及其卡面、卡背与原声音效。
+  - `cards.js` 新增令和（`reiwa`）分类、配色与台词映射。
+  - K-Touch 21 新增 `GRAND ZI-O` / `ZERO-TWO` 召唤音效，并升级为预烘焙发光印章与无 `shadowBlur` 双层霓虹拖尾。
+- **帧率切换、沉浸模式与性能调优**（`index.html`、`style.css`、`app.js`、`driver-3d.js`、`audio.js`）
+  - 右上角新增 **30 / 60 FPS 帧率上限切换**（移动端默认 30，桌面端默认 60，记忆至 `localStorage`）。
+  - 右上角新增 **隐藏 UI 沉浸模式**（快捷键 `H`，按 `H` / `Esc` 恢复），隐藏全部 HUD 仅通过 3D 腰带与卡盒交互。
+  - 新增定向卡盒预热，仅预热当前剧情阶段或自定义卡盒内可用卡片；页面切后台自动暂停渲染与音效循环。
+  - `audio.js` 升级为 LRU 字节限额缓存（低内存 24 MB / 常规 48 MB），避免长时间游玩内存增长。
+  - 内置轻量级性能诊断条（`?debug=1` 或连点状态栏 5 次唤起）与 `CanvasRenderingContext2D.roundRect` 兼容性 polyfill。
+- **安卓 WebView 贴图兼容加固**（`vendor/GLTFLoader.js`）
+  - 统一使用 `TextureLoader` 替代 `ImageBitmapLoader`，并在 `blob:` URL 失败时自动回退 Base64 Data URI 解码，兼容 OriginOS / ColorOS 等 WebView 内核。
+- **资源版本刷新**（`index.html`、`cards.js`）：更新缓存参数至 `20261230opt17`。
+
+---
+
 ## v1.1.0（2026-12-24）
 
 ### 新增与优化

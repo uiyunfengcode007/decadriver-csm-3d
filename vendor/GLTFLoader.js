@@ -2538,15 +2538,11 @@ class GLTFParser {
 
 		}
 
-		if ( typeof createImageBitmap === 'undefined' || isSafari || ( isFirefox && firefoxVersion < 98 ) ) {
-
-			this.textureLoader = new TextureLoader( this.options.manager );
-
-		} else {
-
-			this.textureLoader = new ImageBitmapLoader( this.options.manager );
-
-		}
+		// Android WebView / OriginOS / ColorOS compatibility:
+		// Always use TextureLoader (native <img> decode) instead of ImageBitmapLoader,
+		// because ImageBitmapLoader calls fetch("blob:https://appassets...") on embedded GLB
+		// textures which can hang or be rejected by WebViewClient.shouldInterceptRequest.
+		this.textureLoader = new TextureLoader( this.options.manager );
 
 		this.textureLoader.setCrossOrigin( this.options.crossOrigin );
 		this.textureLoader.setRequestHeader( this.options.requestHeader );
@@ -3205,6 +3201,7 @@ class GLTFParser {
 
 		let sourceURI = sourceDef.uri || '';
 		let isObjectURL = false;
+		let rawBufferView = null;
 
 		if ( sourceDef.bufferView !== undefined ) {
 
@@ -3212,6 +3209,7 @@ class GLTFParser {
 
 			sourceURI = parser.getDependency( 'bufferView', sourceDef.bufferView ).then( function ( bufferView ) {
 
+				rawBufferView = bufferView;
 				isObjectURL = true;
 				const blob = new Blob( [ bufferView ], { type: sourceDef.mimeType } );
 				sourceURI = URL.createObjectURL( blob );
@@ -3225,26 +3223,62 @@ class GLTFParser {
 
 		}
 
+		const loadWithFallback = function ( uri, resolve, reject ) {
+
+			let onLoad = resolve;
+
+			if ( loader.isImageBitmapLoader === true ) {
+
+				onLoad = function ( imageBitmap ) {
+
+					const texture = new Texture( imageBitmap );
+					texture.needsUpdate = true;
+
+					resolve( texture );
+
+				};
+
+			}
+
+			loader.load( LoaderUtils.resolveURL( uri, options.path ), onLoad, undefined, function ( err ) {
+
+				// Fallback for Android WebViews that block blob: URLs even in <img>: decode via base64 Data URI
+				if ( isObjectURL && rawBufferView ) {
+
+					try {
+
+						const bytes = new Uint8Array( rawBufferView );
+						let bin = '';
+						const chunk = 0x8000;
+						for ( let i = 0; i < bytes.length; i += chunk ) {
+
+							bin += String.fromCharCode.apply( null, bytes.subarray( i, Math.min( i + chunk, bytes.length ) ) );
+
+						}
+						const dataUri = 'data:' + ( sourceDef.mimeType || 'image/png' ) + ';base64,' + btoa( bin );
+						loader.load( dataUri, onLoad, undefined, reject );
+						return;
+
+					} catch ( _e ) {
+
+						reject( err );
+						return;
+
+					}
+
+				}
+
+				reject( err );
+
+			} );
+
+		};
+
 		const promise = Promise.resolve( sourceURI ).then( function ( sourceURI ) {
 
 			return new Promise( function ( resolve, reject ) {
 
-				let onLoad = resolve;
-
-				if ( loader.isImageBitmapLoader === true ) {
-
-					onLoad = function ( imageBitmap ) {
-
-						const texture = new Texture( imageBitmap );
-						texture.needsUpdate = true;
-
-						resolve( texture );
-
-					};
-
-				}
-
-				loader.load( LoaderUtils.resolveURL( sourceURI, options.path ), onLoad, undefined, reject );
+				loadWithFallback( sourceURI, resolve, reject );
 
 			} );
 

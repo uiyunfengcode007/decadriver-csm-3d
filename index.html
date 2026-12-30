@@ -3,8 +3,278 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>假面骑士帝骑 CSM Decadriver 变身模拟器</title>
-  <link rel="stylesheet" href="style.css?v=20261223m3" />
+  <title>假面骑士帝骑 CSM Decadriver 3D 变身模拟器</title>
+  <link rel="stylesheet" href="style.css?v=20261230opt17" />
+  <script>
+    (function () {
+      if (window.AndroidHaptics || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "")) {
+        document.documentElement.classList.add("is-mobile");
+      }
+      // 1. CanvasRenderingContext2D.prototype.roundRect Polyfill (Chromium 69~98 compatibility)
+      if (typeof CanvasRenderingContext2D !== "undefined" && !CanvasRenderingContext2D.prototype.roundRect) {
+        CanvasRenderingContext2D.prototype.roundRect = function (x, y, w, h, radii) {
+          var r = radii;
+          var tl = 0, tr = 0, br = 0, bl = 0;
+          if (typeof r === "number") {
+            tl = tr = br = bl = Math.max(0, r);
+          } else if (Array.isArray(r) && r.length > 0) {
+            if (r.length === 1) { tl = tr = br = bl = Math.max(0, Number(r[0]) || 0); }
+            else if (r.length === 2) { tl = br = Math.max(0, Number(r[0]) || 0); tr = bl = Math.max(0, Number(r[1]) || 0); }
+            else if (r.length === 3) { tl = Math.max(0, Number(r[0]) || 0); tr = bl = Math.max(0, Number(r[1]) || 0); br = Math.max(0, Number(r[2]) || 0); }
+            else { tl = Math.max(0, Number(r[0]) || 0); tr = Math.max(0, Number(r[1]) || 0); br = Math.max(0, Number(r[2]) || 0); bl = Math.max(0, Number(r[3]) || 0); }
+          }
+          if (w < 0) { x += w; w = -w; }
+          if (h < 0) { y += h; h = -h; }
+          var maxR = Math.min(w, h) * 0.5;
+          tl = Math.min(tl, maxR); tr = Math.min(tr, maxR); br = Math.min(br, maxR); bl = Math.min(bl, maxR);
+          this.moveTo(x + tl, y);
+          this.lineTo(x + w - tr, y);
+          if (tr > 0) this.quadraticCurveTo(x + w, y, x + w, y + tr);
+          this.lineTo(x + w, y + h - br);
+          if (br > 0) this.quadraticCurveTo(x + w, y + h, x + w - br, y + h);
+          this.lineTo(x + bl, y + h);
+          if (bl > 0) this.quadraticCurveTo(x, y + h, x, y + h - bl);
+          this.lineTo(x, y + tl);
+          if (tl > 0) this.quadraticCurveTo(x, y, x + tl, y);
+          this.closePath();
+          return this;
+        };
+      }
+
+      // 2. Lightweight Toggleable Bottom Diagnostic Bar (ES5, activates via ?debug=1, fatal error, or 5x tap on status bar)
+      var searchStr = (typeof location !== "undefined" && location.search) ? location.search : "";
+      var debugParam = /[?&]debug=1(?:&|$)/.test(searchStr);
+      var logs = [];
+      var meta = { gl: "init", gpu: "-", dpr: (window.devicePixelRatio || 1).toFixed(2), fps: "-", glb: {}, audioMB: "0", perfLine: "" };
+      var barEl = null, bodyEl = null, headEl = null, perfEl = null, expanded = false, visible = debugParam;
+
+      // Per-frame timing breakdown tracker (jsUpdate / vfx2d / vfx3d / stageUpload / shader / glRender)
+      var perfAcc = {
+        frames: 0, rafs: 0, js: 0, v2d: 0, v2dN: 0, v3d: 0, up: 0, upN: 0, shd: 0, gl: 0,
+        maxWork: 0, maxGap: 0, lastSpike: ""
+      };
+      window.__dcdPerf = {
+        _frameUploadMs: 0,
+        _frameUploadCnt: 0,
+        _frameShaderMs: 0,
+        tickRaf: function () { perfAcc.rafs++; },
+        addVfx2d: function (ms) {
+          perfAcc.v2d += ms;
+          perfAcc.v2dN++;
+        },
+        addUpload: function (ms) {
+          this._frameUploadMs += ms;
+          this._frameUploadCnt++;
+        },
+        addShader: function (ms) {
+          this._frameShaderMs += ms;
+        },
+        noteTask: function (label, ms) {
+          if (ms >= 15) {
+            var msg = label + ":" + ms.toFixed(1) + "ms";
+            perfAcc.lastSpike = msg;
+            if (visible || ms >= 40) {
+              try { console.log("[DCD-TASK] " + msg); } catch (_e) {}
+            }
+          }
+        },
+        recordFrame: function (jsMs, v3dMs, upMs, upCnt, shdMs, glMs, gapMs, phaseTag) {
+          var workMs = jsMs + v3dMs + upMs + shdMs + glMs;
+          perfAcc.frames++;
+          perfAcc.js += jsMs;
+          perfAcc.v3d += v3dMs;
+          perfAcc.up += upMs;
+          perfAcc.upN += upCnt;
+          perfAcc.shd += shdMs;
+          perfAcc.gl += glMs;
+          if (workMs > perfAcc.maxWork) perfAcc.maxWork = workMs;
+          if (gapMs > perfAcc.maxGap) perfAcc.maxGap = gapMs;
+          if (visible && (workMs >= 40 || gapMs >= 95)) {
+            var sp = "gap=" + gapMs.toFixed(0) + " work=" + workMs.toFixed(1) +
+              " (js=" + jsMs.toFixed(1) + " v3d=" + v3dMs.toFixed(1) +
+              " up=" + upMs.toFixed(1) + "/" + upCnt + " shd=" + shdMs.toFixed(1) +
+              " gl=" + glMs.toFixed(1) + ")" + (phaseTag ? " [" + phaseTag + "]" : "");
+            perfAcc.lastSpike = sp;
+            try { console.log("[DCD-SPIKE] " + sp); } catch (_e) {}
+          }
+        },
+        flushWindow: function (fpsNum, phaseTag) {
+          var n = perfAcc.frames || 1;
+          var v2n = perfAcc.v2dN || 1;
+          var line = "rAF:" + perfAcc.rafs + " | ms: js " + (perfAcc.js / n).toFixed(1) +
+            " | v2d " + (perfAcc.v2d / v2n).toFixed(1) +
+            " | v3d " + (perfAcc.v3d / n).toFixed(1) +
+            " | up " + (perfAcc.up / n).toFixed(1) + "(" + (perfAcc.upN / n).toFixed(1) + ")" +
+            " | gl " + (perfAcc.gl / n).toFixed(1) +
+            (perfAcc.shd > 0.5 ? " | shd " + perfAcc.shd.toFixed(0) : "") +
+            " | maxW:" + perfAcc.maxWork.toFixed(0) + " maxG:" + perfAcc.maxGap.toFixed(0) +
+            (phaseTag ? " | " + phaseTag : "");
+          meta.perfLine = line;
+          if (visible) {
+            try {
+              console.log("[DCD-PERF] FPS:" + fpsNum + " DPR:" + meta.dpr + " | " + line);
+            } catch (_e) {}
+          }
+          perfAcc.frames = 0; perfAcc.rafs = 0; perfAcc.js = 0; perfAcc.v2d = 0; perfAcc.v2dN = 0;
+          perfAcc.v3d = 0; perfAcc.up = 0; perfAcc.upN = 0; perfAcc.shd = 0; perfAcc.gl = 0;
+          perfAcc.maxWork = 0; perfAcc.maxGap = 0;
+        }
+      };
+
+      function fmtTime() {
+        var d = new Date();
+        return ("0" + d.getMinutes()).slice(-2) + ":" + ("0" + d.getSeconds()).slice(-2);
+      }
+
+      function renderDiag() {
+        if (!barEl) return;
+        barEl.style.display = visible ? "block" : "none";
+        if (!visible) return;
+        var glbParts = [];
+        for (var k in meta.glb) {
+          if (Object.prototype.hasOwnProperty.call(meta.glb, k)) glbParts.push(k + ":" + meta.glb[k]);
+        }
+        var d3d = window.__decadriver3D;
+        var memStr = "";
+        if (d3d && d3d.renderer && d3d.renderer.info && d3d.renderer.info.memory) {
+          var m = d3d.renderer.info.memory;
+          memStr = " | Tex:" + m.textures + " Geo:" + m.geometries;
+        }
+        var summary = "[" + meta.gl + "] GPU:" + meta.gpu + " | DPR:" + meta.dpr + " | FPS:" + meta.fps +
+          memStr + " | Audio:" + meta.audioMB + "MB | GLB(" + (glbParts.join(" ") || "loading") + ") | Err:" + logs.length;
+        if (headEl) headEl.textContent = summary;
+        if (perfEl) perfEl.textContent = meta.perfLine || "ms: waiting...";
+        if (bodyEl) {
+          bodyEl.style.display = expanded ? "block" : "none";
+          if (expanded) {
+            bodyEl.textContent = logs.length ? logs.slice(-24).join("\n") : "No errors captured. UA: " + navigator.userAgent;
+          }
+        }
+      }
+
+      function ensureBar() {
+        if (barEl || !document.body) return;
+        barEl = document.createElement("div");
+        barEl.id = "dcd-diag-bar";
+        barEl.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:rgba(10,12,20,0.92);color:#e2e8f0;border:1px solid rgba(230,0,92,0.65);border-radius:8px;font:11px/1.4 monospace;padding:6px 8px;display:none;pointer-events:auto;box-shadow:0 8px 24px rgba(0,0,0,0.7);";
+        var topRow = document.createElement("div");
+        topRow.style.cssText = "display:flex;align-items:center;justify-content:space-between;cursor:pointer;";
+        headEl = document.createElement("span");
+        headEl.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;margin-right:8px;";
+        topRow.appendChild(headEl);
+        var btnWrap = document.createElement("span");
+        btnWrap.style.cssText = "flex-shrink:0;";
+        var btnCopy = document.createElement("button");
+        btnCopy.type = "button";
+        btnCopy.textContent = "复制";
+        btnCopy.style.cssText = "background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:4px;padding:2px 6px;margin-right:4px;font:11px monospace;cursor:pointer;";
+        btnCopy.onclick = function (e) {
+          e.stopPropagation();
+          var txt = (headEl ? headEl.textContent : "") + "\nUA: " + navigator.userAgent + "\n" + logs.join("\n");
+          try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt); } catch (_e) {}
+        };
+        var btnClose = document.createElement("button");
+        btnClose.type = "button";
+        btnClose.textContent = "✕";
+        btnClose.style.cssText = "background:#1e293b;color:#f87171;border:1px solid #334155;border-radius:4px;padding:2px 6px;font:11px monospace;cursor:pointer;";
+        btnClose.onclick = function (e) { e.stopPropagation(); visible = false; renderDiag(); };
+        btnWrap.appendChild(btnCopy);
+        btnWrap.appendChild(btnClose);
+        topRow.appendChild(btnWrap);
+        topRow.onclick = function () { expanded = !expanded; renderDiag(); };
+        perfEl = document.createElement("div");
+        perfEl.style.cssText = "margin-top:3px;color:#38bdf8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:10.5px/1.35 monospace;";
+        bodyEl = document.createElement("pre");
+        bodyEl.style.cssText = "display:none;margin:6px 0 0;padding:6px;max-height:160px;overflow:auto;background:rgba(0,0,0,0.55);border-radius:4px;white-space:pre-wrap;word-break:break-all;color:#fca5a5;";
+        barEl.appendChild(topRow);
+        barEl.appendChild(perfEl);
+        barEl.appendChild(bodyEl);
+        document.body.appendChild(barEl);
+        renderDiag();
+      }
+
+      function pushLog(level, msg, autoShow) {
+        logs.push("[" + fmtTime() + "][" + level + "] " + String(msg));
+        if (logs.length > 60) logs.shift();
+        if (autoShow) { visible = true; expanded = true; }
+        ensureBar();
+        renderDiag();
+      }
+
+      window.__dcdDiag = {
+        log: function (level, msg, autoShow) { pushLog(level || "INFO", msg, !!autoShow); },
+        setMeta: function (k, v) { meta[k] = v; renderDiag(); },
+        setGlb: function (name, status) { meta.glb[name] = status; renderDiag(); },
+        show: function (exp) { visible = true; if (exp !== undefined) expanded = !!exp; ensureBar(); renderDiag(); },
+        toggle: function () { visible = !visible; ensureBar(); renderDiag(); }
+      };
+
+      window.addEventListener("error", function (ev) {
+        var m = (ev && ev.message ? ev.message : "Script error") + (ev && ev.filename ? " @" + ev.filename.split("/").pop() + ":" + ev.lineno : "");
+        pushLog("ERR", m, true);
+      });
+      window.addEventListener("unhandledrejection", function (ev) {
+        var r = ev && ev.reason;
+        pushLog("PROMISE", (r && r.message) ? r.message : String(r), true);
+      });
+
+      document.addEventListener("DOMContentLoaded", function () {
+        if (visible) ensureBar();
+        // 5-tap secret trigger on top-center status bar to toggle diagnostics on real devices
+        var stBar = document.getElementById("form-status-bar");
+        if (stBar) {
+          var tapTimes = [];
+          stBar.addEventListener("click", function () {
+            var now = Date.now();
+            tapTimes.push(now);
+            while (tapTimes.length && now - tapTimes[0] > 1800) tapTimes.shift();
+            if (tapTimes.length >= 5) {
+              tapTimes = [];
+              window.__dcdDiag.toggle();
+            }
+          });
+        }
+        // Watchdog: if base Decadriver GLB has not loaded within 8s, surface diagnostic bar automatically
+        setTimeout(function () {
+          var d3d = window.__decadriver3D;
+          if (!d3d || !d3d.glbLoaded) {
+            pushLog("WARN", "Belt GLB not ready after 8s (d3d=" + Boolean(d3d) + ")", true);
+          }
+        }, 8000);
+        // Periodic real 3D-render FPS & memory refresh while diagnostic bar is visible
+        var lastRenderCount = 0, lastFpsAt = Date.now();
+        function tickFps() {
+          var now = Date.now();
+          if (now - lastFpsAt >= 1000) {
+            var d3d = window.__decadriver3D;
+            var curCount = (d3d && typeof d3d._renderedFrames === "number") ? d3d._renderedFrames : 0;
+            var delta = Math.max(0, curCount - lastRenderCount);
+            var fpsVal = Math.round(delta * 1000 / (now - lastFpsAt));
+            meta.fps = String(fpsVal);
+            var phaseTag = "";
+            if (d3d && d3d.vfx3D) {
+              var cin = d3d.vfx3D._sharedCinemaRig;
+              if (cin && cin.active && cin.profile) {
+                phaseTag = cin.profile.kind + ":" + cin.phase;
+              } else if (d3d.vfx3D.baseRig && d3d.vfx3D.baseRig.phase !== "idle") {
+                phaseTag = "base:" + d3d.vfx3D.baseRig.phase;
+              } else if (d3d.beltForm === "complete") {
+                phaseTag = "complete:" + d3d.mode;
+              } else {
+                phaseTag = d3d.state || "idle";
+              }
+            }
+            if (window.__dcdPerf) window.__dcdPerf.flushWindow(fpsVal, phaseTag);
+            lastRenderCount = curCount;
+            lastFpsAt = now;
+            if (visible) renderDiag();
+          }
+          if (window.requestAnimationFrame) requestAnimationFrame(tickFps);
+        }
+        if (window.requestAnimationFrame) requestAnimationFrame(tickFps);
+      });
+    })();
+  </script>
 </head>
 <body>
   <canvas id="vfx-canvas" aria-hidden="true"></canvas>
@@ -65,29 +335,49 @@
       <span id="status-rule-badge" class="status-rule-badge">剧情卡盒</span>
     </section>
 
-    <!-- Top-Right Minimal Control Cluster: VFX (低/中/高) + Sound + Reset -->
+    <!-- Top-Right Minimal Control Cluster: Row 1 (VFX + Sound + Reset) / Row 2 (FPS 30/60 + Hide UI) -->
     <aside class="hud-top-right" aria-label="系统控制">
-      <button id="btn-vfx-quality" class="sys-btn vfx-btn level-mid" type="button" title="切换特效档位（低 / 中 / 高）">
-        <span class="sys-label">特效</span>
-        <span id="vfx-quality-text" class="sys-value">中</span>
-        <span class="vfx-bars" aria-hidden="true">
-          <i class="bar b1"></i>
-          <i class="bar b2"></i>
-          <i class="bar b3"></i>
-        </span>
-      </button>
+      <div class="hud-top-right-row">
+        <button id="btn-vfx-quality" class="sys-btn vfx-btn level-mid" type="button" title="切换特效档位（低 / 中 / 高）">
+          <span class="sys-label">特效</span>
+          <span id="vfx-quality-text" class="sys-value">中</span>
+          <span class="vfx-bars" aria-hidden="true">
+            <i class="bar b1"></i>
+            <i class="bar b2"></i>
+            <i class="bar b3"></i>
+          </span>
+        </button>
 
-      <button id="btn-sound" class="sys-btn sound-btn active" type="button" title="开关音效">
-        <span class="sys-dot" aria-hidden="true"></span>
-        <span class="sys-label">音效</span>
-        <span id="sound-state-text" class="sys-value">开</span>
-      </button>
+        <button id="btn-sound" class="sys-btn sound-btn active" type="button" title="开关音效">
+          <span class="sys-dot" aria-hidden="true"></span>
+          <span class="sys-label">音效</span>
+          <span id="sound-state-text" class="sys-value">开</span>
+        </button>
 
-      <button id="btn-reset" class="sys-btn reset-btn" type="button" title="重置驱动器 (R)">
-        <span class="reset-icon" aria-hidden="true">↺</span>
-        <span class="sys-label">重置</span>
-      </button>
+        <button id="btn-reset" class="sys-btn reset-btn" type="button" title="重置驱动器 (R)">
+          <span class="reset-icon" aria-hidden="true">↺</span>
+          <span class="sys-label">重置</span>
+        </button>
+      </div>
+
+      <div class="hud-top-right-row">
+        <button id="btn-fps-cap" class="sys-btn fps-btn" type="button" title="切换帧率上限（30 / 60 FPS）">
+          <span class="sys-label">帧率</span>
+          <span id="fps-cap-text" class="sys-value">30</span>
+        </button>
+
+        <button id="btn-hide-ui" class="sys-btn hide-ui-btn" type="button" title="隐藏所有界面，仅通过卡盒与腰带交互 (H)">
+          <span class="hide-ui-icon" aria-hidden="true">◫</span>
+          <span class="sys-label">隐藏UI</span>
+        </button>
+      </div>
     </aside>
+
+    <!-- Subtle Restore Button visible ONLY in Hidden-UI Immersion Mode -->
+    <button id="btn-restore-ui" class="restore-ui-btn hidden" type="button" title="恢复显示所有界面 (H / Esc)">
+      <span aria-hidden="true">◫</span>
+      <span>显示UI</span>
+    </button>
 
     <!-- Floating Subtle Announcement Banner (below Status Bar) -->
     <div id="announce-banner" class="announce-banner" aria-live="polite">
@@ -134,10 +424,10 @@
     </div>
   </div>
 
-  <script src="cards.js?v=20261217b"></script>
-  <script src="audio.js?v=20261217b"></script>
-  <script src="vfx.js?v=20261224s7"></script>
-  <script type="module" src="driver-3d.js?v=20261224s7"></script>
-  <script src="app.js?v=20261224s7"></script>
+  <script src="cards.js?v=20261230opt8"></script>
+  <script src="audio.js?v=20261230opt8"></script>
+  <script src="vfx.js?v=20261230opt17"></script>
+  <script type="module" src="driver-3d.js?v=20261230opt17"></script>
+  <script src="app.js?v=20261230opt17"></script>
 </body>
 </html>

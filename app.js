@@ -91,6 +91,10 @@
   const btnSound = document.getElementById("btn-sound");
   const soundStateText = document.getElementById("sound-state-text");
   const btnReset = document.getElementById("btn-reset");
+  const btnFpsCap = document.getElementById("btn-fps-cap");
+  const fpsCapText = document.getElementById("fps-cap-text");
+  const btnHideUi = document.getElementById("btn-hide-ui");
+  const btnRestoreUi = document.getElementById("btn-restore-ui");
 
   const announceBanner = document.getElementById("announce-banner");
   const announceType = document.getElementById("announce-type");
@@ -110,25 +114,147 @@
   const pickerBreadcrumb = document.getElementById("picker-breadcrumb");
   const pickerBody = document.getElementById("picker-body");
 
+  // Manual 30 / 60 FPS Toggle (no GPU sniffing; persisted in localStorage)
+  const isMobileApp = Boolean(window.AndroidHaptics) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+  let targetFpsCap = isMobileApp ? 30 : 60;
+  try {
+    const savedFps = Number(localStorage.getItem("dcd_fps_cap"));
+    if (savedFps === 30 || savedFps === 60) {
+      targetFpsCap = savedFps;
+    }
+  } catch (_) {}
+
+  function applyFpsCap(fps, { persist = true } = {}) {
+    targetFpsCap = Number(fps) >= 60 ? 60 : 30;
+    if (persist) {
+      try { localStorage.setItem("dcd_fps_cap", String(targetFpsCap)); } catch (_) {}
+    }
+    if (btnFpsCap) {
+      btnFpsCap.classList.toggle("is-60", targetFpsCap >= 60);
+    }
+    if (fpsCapText) {
+      fpsCapText.textContent = String(targetFpsCap);
+    }
+    if (driver3D && typeof driver3D.setTargetFps === "function") {
+      driver3D.setTargetFps(targetFpsCap);
+    }
+  }
+
+  // Pure Immersion Mode (Hide ALL HUD UI; card swapping remains strictly via 3D Ride Booker)
+  let uiHiddenMode = false;
+  function setUiHiddenMode(hidden) {
+    uiHiddenMode = Boolean(hidden);
+    document.body.classList.toggle("ui-hidden-mode", uiHiddenMode);
+    if (btnRestoreUi) {
+      btnRestoreUi.classList.toggle("hidden", !uiHiddenMode);
+    }
+    if (uiHiddenMode && drawerState.open) {
+      closeDrawer();
+    }
+  }
+
   // VFX 3-Tier Quality Mapping: 低 (lite) / 中 (standard) / 高 (cinema)
   const VFX_QUALITY_ORDER = ["lite", "standard", "cinema"];
   const VFX_QUALITY_SHORT = { lite: "低", standard: "中", cinema: "高" };
   const VFX_QUALITY_CLASSES = { lite: "level-low", standard: "level-mid", cinema: "level-high" };
+  let hasSavedVfxQuality = false;
   let vfxQuality = "standard";
   try {
     const savedQ = localStorage.getItem("dcd_vfx_quality");
-    if (savedQ && VFX_QUALITY_SHORT[savedQ]) vfxQuality = savedQ;
+    if (savedQ && VFX_QUALITY_SHORT[savedQ]) {
+      vfxQuality = savedQ;
+      hasSavedVfxQuality = true;
+    }
   } catch (_) {}
 
-  function applyVFXQuality(level) {
+  function applyVFXQuality(level, opts) {
+    const persist = !opts || opts.persist !== false;
     vfxQuality = VFX_QUALITY_SHORT[level] ? level : "standard";
-    try { localStorage.setItem("dcd_vfx_quality", vfxQuality); } catch (_) {}
+    if (persist) {
+      hasSavedVfxQuality = true;
+      try { localStorage.setItem("dcd_vfx_quality", vfxQuality); } catch (_) {}
+    }
     vfx.setQuality(vfxQuality);
     if (driver3D && driver3D.setVFXQuality) driver3D.setVFXQuality(vfxQuality);
     if (vfxQualityText) vfxQualityText.textContent = VFX_QUALITY_SHORT[vfxQuality];
     if (btnVfxQuality) {
       btnVfxQuality.classList.remove("level-low", "level-mid", "level-high");
       btnVfxQuality.classList.add(VFX_QUALITY_CLASSES[vfxQuality]);
+    }
+    if (allCards.length > 0) {
+      prewarmActiveBookerCards({ delayMs: 250 });
+    }
+  }
+
+  let prewarmDelayTimer = null;
+
+  /**
+   * Targeted Ride Booker pre-warming:
+   * - Custom Deck mode: ONLY pre-warm cards inside the user's custom deck.
+   * - Story mode (Base):
+   *     - form === "none"   -> ONLY DECADE initial card
+   *     - form === "decade" -> ONLY selectable base Rider forms of current driver
+   *     - form === "rider"  -> ONLY current Rider's form cards + all selectable base Rider forms of current driver
+   */
+  function prewarmActiveBookerCards({ delayMs = 0 } = {}) {
+    if (prewarmDelayTimer) {
+      clearTimeout(prewarmDelayTimer);
+      prewarmDelayTimer = null;
+    }
+    const run = () => {
+      prewarmDelayTimer = null;
+      if (allCards.length === 0) return;
+      // NEVER prewarm while any 3D VFX or transformation animation is running!
+      if (driver3D && driver3D.vfx3D && driver3D.vfx3D.isActive && driver3D.vfx3D.isActive()) {
+        prewarmDelayTimer = setTimeout(run, 2000);
+        return;
+      }
+      let targetCards = [];
+
+      if (useCustomBooker) {
+        const ids = [...new Set([...customDeck.roleIds, ...customDeck.attackIds])];
+        targetCards = ids.map(getCardById).filter(Boolean);
+      } else if (beltForm === "base") {
+        const isNeo = driverMode === "neo";
+        const baseIndices = isNeo ? NEO_BASE_RIDER_INDICES : CLASSIC_BASE_RIDER_INDICES;
+        if (activeFormState.form === "none") {
+          const dcd = getCardByIndex(DECADE_BASE_INDEX);
+          if (dcd) targetCards = [dcd];
+        } else if (activeFormState.form === "decade") {
+          targetCards = baseIndices.map(getCardByIndex).filter(Boolean);
+        } else if (activeFormState.form === "rider") {
+          const riderKey = activeFormState.riderKey;
+          const riderForms = allCards.filter((c) => c.shortRider === riderKey && isRoleCategoryCard(c));
+          const allBaseForms = [DECADE_BASE_INDEX, ...baseIndices].map(getCardByIndex).filter(Boolean);
+          const seen = new Set();
+          const merged = [];
+          // Prioritize current Rider's forms first, then all selectable base forms of current driver
+          for (const c of [...riderForms, ...allBaseForms]) {
+            if (!c || seen.has(c.id)) continue;
+            seen.add(c.id);
+            merged.push(c);
+          }
+          targetCards = merged;
+        }
+      }
+
+      if (targetCards.length === 0) {
+        if (driver3D && driver3D.prewarmCustomDeck) driver3D.prewarmCustomDeck([]);
+        return;
+      }
+
+      targetCards.slice(0, 14).forEach((c) => {
+        if (c.thumb) getCardImage(c.thumb);
+      });
+      if (driver3D && driver3D.prewarmCustomDeck) {
+        driver3D.prewarmCustomDeck(targetCards);
+      }
+    };
+
+    if (delayMs > 0) {
+      prewarmDelayTimer = setTimeout(run, delayMs);
+    } else {
+      run();
     }
   }
 
@@ -171,10 +297,19 @@
   window.addEventListener("resize", syncVFXOrigin);
 
   function getCardImage(src) {
-    if (imgCache.has(src)) return imgCache.get(src);
+    if (imgCache.has(src)) {
+      const existing = imgCache.get(src);
+      imgCache.delete(src);
+      imgCache.set(src, existing);
+      return existing;
+    }
     const img = new Image();
     img.src = src;
     imgCache.set(src, img);
+    if (imgCache.size > 24) {
+      const oldest = imgCache.keys().next().value;
+      if (oldest !== undefined) imgCache.delete(oldest);
+    }
     return img;
   }
 
@@ -356,6 +491,7 @@
     { key: "showa", title: "昭和", kicker: "SHOWA ERA", desc: "1号 ～ BLACK RX · 昭和骑士传奇卡组", accent: "#ef4444" },
     { key: "heisei2", title: "新十年", kicker: "HEISEI PHASE II", desc: "W ～ ZI-O · 平成新十年骑士卡组", accent: "#00f0c8" },
     { key: "heisei1", title: "旧十年", kicker: "HEISEI PHASE I", desc: "KUUGA ～ KIVA · 平成旧十年骑士卡组", accent: "#fbbf24" },
+    { key: "reiwa", title: "令和", kicker: "REIWA ERA", desc: "ZERO-ONE · ZERO-TWO · 令和骑士卡组", accent: "#bef264" },
     { key: "decade", title: "帝骑", kicker: "KAMEN RIDER DECADE", desc: "假面骑士帝骑专属全系卡片", accent: "#e6005c" }
   ];
 
@@ -427,6 +563,7 @@
   const drawerState = {
     open: false,
     mode: "booker_split",
+    bookerShowAllBase: false,
     era: null,
     rider: null,
     cardType: null,
@@ -598,6 +735,7 @@
     hideBookerEmergedCard();
     drawerState.open = true;
     drawerState.mode = "booker_split";
+    drawerState.bookerShowAllBase = false;
     setLeftPanelCovered(true);
     if (btnAllCards) btnAllCards.classList.remove("active");
     if (pickerOverlay) pickerOverlay.classList.add("hidden");
@@ -641,6 +779,7 @@
 
   function closeDrawer() {
     drawerState.open = false;
+    drawerState.bookerShowAllBase = false;
     setLeftPanelCovered(false);
     if (btnAllCards) btnAllCards.classList.remove("active");
     if (pickerOverlay) pickerOverlay.classList.add("hidden");
@@ -771,16 +910,26 @@
       };
     }
 
-    // 5. Base Form: Transformed into a specific Rider -> ONLY that Rider's series cards!
+    // 5. Base Form: Transformed into a specific Rider -> default to that Rider's series, with toggle to switch back to all base forms of current driver!
     const riderKey = activeFormState.riderKey;
     const riderSeries = allCards.filter((c) => c.shortRider === riderKey);
-    const leftCards = riderSeries.filter((c) => isRoleCategoryCard(c));
+    const showingAllBase = Boolean(drawerState.bookerShowAllBase);
+    const baseIndices = isNeo ? NEO_BASE_RIDER_INDICES : CLASSIC_BASE_RIDER_INDICES;
+    const leftCards = showingAllBase
+      ? [DECADE_BASE_INDEX, ...baseIndices].map(getCardByIndex).filter(Boolean)
+      : riderSeries.filter((c) => isRoleCategoryCard(c));
     const rightCards = riderSeries.filter((c) => isAttackCategoryCard(c));
     return {
       isCustom: false,
-      breadcrumb: `卡盒 · ${riderKey} 专属系列`,
-      bannerText: `当前已变身 ${riderKey}：仅可选择该骑士系列卡片，其他角色不可选`,
-      leftTitle: "角色 / 形态卡",
+      canToggleAllBase: true,
+      showingAllBase,
+      breadcrumb: showingAllBase
+        ? `卡盒 · 所有基础形态（${eraLabel}）`
+        : `卡盒 · ${riderKey} 专属系列`,
+      bannerText: showingAllBase
+        ? `当前已变身 ${riderKey}：可直接切换当前驱动器所有骑士基础形态`
+        : `当前已变身 ${riderKey}：默认显示该骑士系列，可点「所有基础」切换其他骑士`,
+      leftTitle: showingAllBase ? (isNeo ? "品红所有基础" : "白帝所有基础") : "角色 / 形态卡",
       rightTitle: "攻击 / 最终攻击卡",
       leftEmpty: "该骑士暂无形态卡",
       rightEmpty: "该骑士暂无攻击卡",
@@ -831,13 +980,14 @@
       const renderPureSide = (panelEl, title, cards, isLeft) => {
         if (!panelEl) return;
         panelEl.classList.remove("is-builder", "compact-col");
-        if (!cards || cards.length === 0) {
+        const keepForBaseToggle = Boolean(isLeft && spec.canToggleAllBase);
+        if ((!cards || cards.length === 0) && !keepForBaseToggle) {
           panelEl.classList.add("hidden");
           panelEl.innerHTML = "";
           return;
         }
         panelEl.classList.remove("hidden");
-        if (cards.length <= 3) panelEl.classList.add("compact-col");
+        if (cards && cards.length <= 3 && !spec.showingAllBase) panelEl.classList.add("compact-col");
         panelEl.innerHTML = "";
 
         const head = document.createElement("div");
@@ -858,10 +1008,30 @@
           ruleBtn.addEventListener("click", () => {
             useCustomBooker = false;
             saveCustomDeckState();
+            prewarmActiveBookerCards({ delayMs: 250 });
             updateStatusBar();
             renderDrawer();
           });
           actions.appendChild(ruleBtn);
+        } else if (keepForBaseToggle) {
+          const baseToggleBtn = document.createElement("button");
+          baseToggleBtn.type = "button";
+          baseToggleBtn.id = "booker-toggle-all-base";
+          baseToggleBtn.className = "banner-mini-btn";
+          baseToggleBtn.textContent = spec.showingAllBase ? "当前角色" : "所有基础";
+          baseToggleBtn.title = spec.showingAllBase
+            ? "返回当前变身角色的专属形态卡"
+            : "切换回选择当前驱动器所有骑士基础形态";
+          if (spec.showingAllBase) {
+            baseToggleBtn.style.borderColor = "#00f0c8";
+            baseToggleBtn.style.color = "#00f0c8";
+          }
+          baseToggleBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            drawerState.bookerShowAllBase = !drawerState.bookerShowAllBase;
+            renderDrawer();
+          });
+          actions.appendChild(baseToggleBtn);
         }
         const closeBtn = document.createElement("button");
         closeBtn.type = "button";
@@ -874,7 +1044,7 @@
 
         const grid = document.createElement("div");
         grid.className = "pure-card-grid";
-        cards.forEach((card) => {
+        (cards || []).forEach((card) => {
           const tile = document.createElement("button");
           tile.type = "button";
           tile.className = "pure-card-tile";
@@ -891,7 +1061,14 @@
         panelEl.appendChild(grid);
       };
 
-      renderPureSide(splitLeftPanel, spec.isCustom ? "角色卡" : (activeFormState.form === "none" ? "变身" : (beltForm === "complete" ? "最终形态" : "骑士")), spec.leftCards, true);
+      const leftHeading = spec.isCustom
+        ? "角色卡"
+        : (activeFormState.form === "none"
+          ? "变身"
+          : (beltForm === "complete"
+            ? "最终形态"
+            : (spec.canToggleAllBase && spec.showingAllBase ? "基础形态" : "骑士")));
+      renderPureSide(splitLeftPanel, leftHeading, spec.leftCards, true);
       renderPureSide(splitRightPanel, spec.isCustom ? "攻击卡" : "攻击 / 形态", spec.rightCards, false);
       return;
     }
@@ -1048,7 +1225,8 @@
           saveCustomDeckState();
           updateStatusBar();
           closeDrawer();
-          setAnnouncement("CUSTOM DECK", `自定义方案已启用（左 ${customDeck.roleIds.length} · 右 ${customDeck.attackIds.length}）`);
+          prewarmActiveBookerCards({ delayMs: 200 });
+          setAnnouncement("CUSTOM DECK", `自定义方案已启用（左 ${customDeck.roleIds.length} · 右 ${customDeck.attackIds.length}）· 已定向预热卡盒`);
         });
 
         const restoreBtn = document.createElement("button");
@@ -1061,6 +1239,7 @@
           saveCustomDeckState();
           updateStatusBar();
           closeDrawer();
+          prewarmActiveBookerCards({ delayMs: 250 });
           setAnnouncement("BOOKER MODE", "已恢复默认剧情卡盒规则");
         });
 
@@ -1100,9 +1279,9 @@
       btnBrowse.id = "hub-btn-select-cards";
       btnBrowse.style.setProperty("--hub-accent", "#00f0c8");
       btnBrowse.innerHTML = `
-        <span class="hub-option-kicker">ALL 128 CARDS · FREE PICK</span>
+        <span class="hub-option-kicker">ALL 131 CARDS · FREE PICK</span>
         <strong class="hub-option-title">选择卡片</strong>
-        <span class="hub-option-desc">按 昭和 / 新十年 / 旧十年 / 帝骑 完整分类自由浏览全部 128 张卡片</span>
+        <span class="hub-option-desc">按 昭和 / 新十年 / 旧十年 / 令和 / 帝骑 完整分类自由浏览全部卡片</span>
       `;
       btnBrowse.addEventListener("click", () => {
         drawerState.mode = "all_era";
@@ -1176,7 +1355,7 @@
       riderNames.sort((a, b) => {
         const ca = inEra.find((x) => x.shortRider === a);
         const cb = inEra.find((x) => x.shortRider === b);
-        return (parseInt(ca?.eraNum || "0", 10) || 0) - (parseInt(cb?.eraNum || "0", 10) || 0);
+        return (parseInt((ca && ca.eraNum) || "0", 10) || 0) - (parseInt((cb && cb.eraNum) || "0", 10) || 0);
       });
 
       const grid = document.createElement("div");
@@ -1188,7 +1367,7 @@
         btn.type = "button";
         btn.className = "picker-rider-card";
         btn.dataset.rider = riderName;
-        btn.style.setProperty("--rider-accent", rep?.coreColor || "#e6005c");
+        btn.style.setProperty("--rider-accent", (rep && rep.coreColor) || "#e6005c");
         btn.innerHTML = `
           <img class="picker-rider-thumb" src="${rep ? rep.thumb : "assets/thumbs/032_DECADE.jpg"}" alt="${riderName}" loading="lazy" />
           <span class="picker-rider-meta">
@@ -1341,7 +1520,7 @@
       }
       closeDrawer();
       cancelChoreography();
-      audio.loadRealAudio();
+      audio.warmupCore();
       getCardImage(card.thumb);
       if (driver3D) {
         if (driver3D.viewMode === "ktouch") {
@@ -1366,7 +1545,7 @@
         closeDrawer();
         cancelChoreography();
         if (driver3D && driver3D.setKTouchOperating) driver3D.setKTouchOperating(false);
-        audio.loadRealAudio();
+        audio.warmupCore();
         playBeltLatchOpenOnly();
         openBeltVisualOnly();
         setTimeout(() => {
@@ -1393,7 +1572,7 @@
     closeDrawer();
     cancelChoreography();
     if (driver3D && driver3D.setKTouchOperating) driver3D.setKTouchOperating(false);
-    audio.loadRealAudio();
+    audio.warmupCore();
     getCardImage(card.thumb);
 
     insertedCard = null;
@@ -1419,14 +1598,23 @@
     const cardImg = getCardImage(card.thumb);
     if (stageHoverPill) stageHoverPill.classList.add("hidden");
 
+    const prevCard = activeFormState.card || null;
+    const cinemaMeta = (vfxQuality === "cinema" && driver3D && driver3D.getVFXCinemaMeta)
+      ? driver3D.getVFXCinemaMeta(card)
+      : null;
+    const insertCol = (cinemaMeta && cinemaMeta.accentColor) || card.coreColor || "#00f0c8";
+    const insertMeta = cinemaMeta && cinemaMeta.isCustom
+      ? { ...card, _cinemaCustom: true, _cinemaColor: cinemaMeta.accentColor }
+      : card;
+
     if (target === "holster" || beltForm === "complete") {
       holsterInsertedCard = card;
       holsterCardState = "inserted";
       triggerHaptic(32);
       syncVFXOrigin();
-      vfx.triggerInsertScan(cardImg, card.coreColor || "#00f0c8", card);
+      vfx.triggerInsertScan(cardImg, insertCol, insertMeta);
       if (driver3D && driver3D.triggerVFXCardInsert) {
-        driver3D.triggerVFXCardInsert(card, "holster");
+        driver3D.triggerVFXCardInsert(card, "holster", prevCard);
       }
       const coreColorName = driverMode === "neo" ? "品红驱动器" : "白色驱动器";
       setAnnouncement("HOLSTER CARD IN", `${card.cardName} — 点击右腰${coreColorName}（或按 Space）触发！`);
@@ -1437,11 +1625,18 @@
 
     insertedCard = card;
     currentState = STATE.CARD_INSERTED;
+    // Cancel any background prewarming immediately so card insertion & transformation stay 100% smooth
+    if (prewarmDelayTimer) {
+      clearTimeout(prewarmDelayTimer);
+      prewarmDelayTimer = null;
+    }
+    if (driver3D && driver3D.prewarmCustomDeck) driver3D.prewarmCustomDeck([]);
+
     triggerHaptic(32);
     syncVFXOrigin();
-    vfx.triggerInsertScan(cardImg, card.coreColor || "#00f0c8", card);
+    vfx.triggerInsertScan(cardImg, insertCol, insertMeta);
     if (driver3D && driver3D.triggerVFXCardInsert) {
-      driver3D.triggerVFXCardInsert(card, "base");
+      driver3D.triggerVFXCardInsert(card, "base", prevCard);
     }
     setAnnouncement("CARD IN", `${card.cardName} — 推合驱动器触发变身！`);
     updateHUD();
@@ -1450,12 +1645,19 @@
 
   function applyCardTransformIdentity(card) {
     if (!card) return;
+    let changed = false;
     if (card.index === DECADE_BASE_INDEX || (card.category === "decade" && card.prefixType === "kamen")) {
       activeFormState = { form: "decade", riderKey: "DECADE 帝骑", card };
+      changed = true;
     } else if (card.prefixType === "kamen" || card.prefixType === "form") {
       activeFormState = { form: "rider", riderKey: card.shortRider, card };
+      changed = true;
     }
     // Attack / FAR / FFR / FKAF preserve the current Rider transformation state!
+    // Delay contextual prewarm past climax peak & guard with isActive() so it never competes with active transform
+    if (changed && !useCustomBooker) {
+      prewarmActiveBookerCards({ delayMs: 5500 });
+    }
   }
 
   // Visual Choreography Primitives
@@ -1478,24 +1680,34 @@
     triggerCameraSlam();
     triggerOrbChase();
     syncVFXOrigin();
-    vfx.triggerCloseSlam(card.coreColor || "#e6005c", card.prefixType || "kamen");
+    const cinemaMeta = (vfxQuality === "cinema" && driver3D && driver3D.getVFXCinemaMeta)
+      ? driver3D.getVFXCinemaMeta(card)
+      : null;
+    const slamCol = (cinemaMeta && cinemaMeta.accentColor) || card.coreColor || "#e6005c";
+    vfx.triggerCloseSlam(slamCol, card.prefixType || "kamen", Boolean(cinemaMeta && cinemaMeta.isCustom));
     setAnnouncement(card.typeLabel, card.cardName);
     updateHUD();
   }
 
-  function fireClimaxCGI(card, target = "base") {
+  function fireClimaxCGI(card, target = "base", prevCard = null) {
     syncVFXOrigin();
     const cardImg = getCardImage(card.thumb);
     const isFinal = card.typeLabel === "FINAL / COMPLETE" || card.prefixType === "far" || card.prefixType === "fkaf";
+    const cinemaMeta = (vfxQuality === "cinema" && driver3D && driver3D.getVFXCinemaMeta)
+      ? driver3D.getVFXCinemaMeta(card)
+      : null;
     if (driver3D && driver3D.triggerVFXClimax) {
-      driver3D.triggerVFXClimax(card, target);
+      driver3D.triggerVFXClimax(card, target, prevCard);
     }
-    vfx.triggerClimaxConvergence(cardImg, card.coreColor || "#e6005c", isFinal, card);
+    const vfxMeta = cinemaMeta && cinemaMeta.isCustom
+      ? { ...card, _cinemaCustom: true, _cinemaColor: cinemaMeta.accentColor }
+      : card;
+    vfx.triggerClimaxConvergence(cardImg, (cinemaMeta && cinemaMeta.accentColor) || card.coreColor || "#e6005c", isFinal, vfxMeta);
 
     setTimeout(() => {
       triggerHaptic(60);
       triggerCameraClimax();
-      if (vfxQuality !== "lite") flashScreen();
+      if (vfxQuality === "standard" || (vfxQuality === "cinema" && cinemaMeta && cinemaMeta.isCustom)) flashScreen();
     }, 340);
   }
 
@@ -1619,8 +1831,10 @@
     gaim:   { url: "assets/sfx/card_016.m4a", drumEnd: 0.86, suffixStart: 1.855, suffixDur: 1.65, name: "GAIM KIWAMI",    thumb: "assets/thumbs/016_GAIM_KIWAMI.jpg",         backThumb: "assets/backs/back_v2_016.jpg", color: "#f8fafc" },
     drive:  { url: "assets/sfx/card_013.m4a", drumEnd: 0.86, suffixStart: 2.085, suffixDur: 1.70, name: "DRIVE TRIDORON", thumb: "assets/thumbs/013_DRIVE_TYPE.jpg",          backThumb: "assets/backs/back_v2_013.jpg", color: "#ef4444" },
     ghost:  { url: "assets/sfx/card_010.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 2.12, name: "GHOST MUGEN",    thumb: "assets/thumbs/010_GHOST_MUGEN.jpg",         backThumb: "assets/backs/back_v2_010.jpg", color: "#f0abfc" },
-    ex_aid: { url: "assets/sfx/card_007.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 1.86, name: "EX-AID MUTEKI",  thumb: "assets/thumbs/007_EX-AID_MUTEKI.jpg",       backThumb: "assets/backs/back_v2_007.jpg", color: "#facc15" },
-    build:  { url: "assets/sfx/card_004.m4a", drumEnd: 0.86, suffixStart: 2.015, suffixDur: 1.60, name: "BUILD GENIUS",   thumb: "assets/thumbs/004_BUILD_GENIUS.jpg",        backThumb: "assets/backs/back_v2_004.jpg", color: "#60a5fa" }
+    ex_aid:   { url: "assets/sfx/card_007.m4a", drumEnd: 0.86, suffixStart: 2.095, suffixDur: 1.86, name: "EX-AID MUTEKI",  thumb: "assets/thumbs/007_EX-AID_MUTEKI.jpg",       backThumb: "assets/backs/back_v2_007.jpg", color: "#facc15" },
+    build:    { url: "assets/sfx/card_004.m4a", drumEnd: 0.86, suffixStart: 2.015, suffixDur: 1.60, name: "BUILD GENIUS",   thumb: "assets/thumbs/004_BUILD_GENIUS.jpg",        backThumb: "assets/backs/back_v2_004.jpg", color: "#60a5fa" },
+    zio:      { url: "assets/sfx/ktouch/ktouch21_summon_grandzio.wav?v=20261226c48", drumUrl: "assets/sfx/card_004.m4a", drumEnd: 0.86, suffixStart: 0.000, suffixDur: 1.60, name: "GRAND ZI-O",     thumb: "assets/thumbs/129_GRAND_ZI-O.jpg",         backThumb: "assets/backs/back_v2_129.jpg", color: "#facc15" },
+    zero_two: { url: "assets/sfx/ktouch/ktouch21_summon_zerotwo.wav?v=20261226c48",  drumUrl: "assets/sfx/card_004.m4a", drumEnd: 0.86, suffixStart: 0.000, suffixDur: 0.88, name: "ZERO-TWO",       thumb: "assets/thumbs/131_ZERO-TWO.jpg",           backThumb: "assets/backs/back_v2_131.jpg", color: "#ef4444" }
   };
 
   let ktouchVoiceToken = 0;
@@ -1640,20 +1854,21 @@
     return curve;
   }
 
-  function preloadKTouchVoices(era = driverMode) {
-    const voiceMap = era === "neo" ? NEO_KTOUCH_VOICES : CLASSIC_KTOUCH_VOICES;
-    const summonMap = era === "neo" ? NEO_FINAL_SUMMON_MAP : CLASSIC_FINAL_SUMMON_MAP;
-    const urls = new Set([
+  function preloadKTouchVoices(_era = driverMode) {
+    // Only pin & preload lightweight K-Touch UI chimes (< 1.5 MB PCM total).
+    // Individual Rider voice & summon tracks decode on-demand into the LRU pool to prevent
+    // 26-track concurrent decode storms (~80MB spike) when opening K-Touch.
+    const coreKTouchUrls = [
       CLASSIC_KTOUCH_TOUCH_CHIME_URL,
       CLASSIC_KTOUCH_STANDBY_RING_URL,
       CLASSIC_KTOUCH_CANCEL_URL,
       CLASSIC_KTOUCH_INSERT_URL,
-      CLASSIC_PREFIX_KAMEN_URL,
-      CLASSIC_DECADE_FAR_URL,
-      ...Object.values(voiceMap).map((v) => v.url),
-      ...Object.values(summonMap).map((v) => v.url)
-    ]);
-    urls.forEach((u) => audio.loadSfxBuffer(u));
+      CLASSIC_PREFIX_KAMEN_URL
+    ];
+    coreKTouchUrls.forEach((u) => {
+      if (audio.pinSfxUrl) audio.pinSfxUrl(u);
+      audio.loadSfxBuffer(u);
+    });
   }
 
   function stopKTouchTouchChime() {
@@ -1887,7 +2102,10 @@
     }
 
     const myToken = ++ktouchVoiceToken;
-    const uniqueUrls = [...new Set(specs.map((s) => s.url))];
+    const uniqueUrls = [...new Set([
+      ...specs.map((s) => s.url),
+      ...specs.map((s) => s.drumUrl).filter(Boolean)
+    ])];
     const [chimeBuf, kamenBuf, ...loadedFinalBufs] = await Promise.all([
       audio.loadSfxBuffer(CLASSIC_KTOUCH_TOUCH_CHIME_URL),
       audio.loadSfxBuffer(CLASSIC_PREFIX_KAMEN_URL),
@@ -1899,7 +2117,7 @@
     uniqueUrls.forEach((u, idx) => bufByUrl.set(u, loadedFinalBufs[idx]));
 
     const ctx = audio.ensureContext();
-    const firstBuf = bufByUrl.get(first.url);
+    const firstBuf = bufByUrl.get(first.drumUrl || first.url) || bufByUrl.get(first.url);
     if (!ctx || !kamenBuf || !firstBuf) return null;
 
     const t0 = ctx.currentTime;
@@ -1953,15 +2171,32 @@
 
       const sSrc = ctx.createBufferSource();
       sSrc.buffer = fBuf;
+      const sRate = spec.suffixRate || 1.0;
+      if (sRate !== 1.0) sSrc.playbackRate.setValueAtTime(sRate, cursor);
+      const realDur = suffixDur / sRate;
       const sGain = ctx.createGain();
-      const fadeIn = 0.010;
-      const fadeOut = Math.min(0.085, suffixDur * 0.22);
+      const fadeIn = 0.012;
+      const fadeOut = Math.min(0.085, realDur * 0.22);
       sGain.gain.setValueAtTime(0.0001, cursor);
       sGain.gain.setValueCurveAtTime(makeCosineCurve(0.0001, 1.0, 16), cursor, fadeIn);
-      const tailStart = Math.max(cursor + fadeIn + 0.01, cursor + suffixDur - fadeOut);
+      const tailStart = Math.max(cursor + fadeIn + 0.01, cursor + realDur - fadeOut);
       sGain.gain.setValueAtTime(1.0, tailStart);
-      sGain.gain.setValueCurveAtTime(makeCosineCurve(1.0, 0.0001, 32), tailStart, Math.max(0.015, cursor + suffixDur - tailStart));
-      sSrc.connect(sGain);
+      sGain.gain.setValueCurveAtTime(makeCosineCurve(1.0, 0.0001, 32), tailStart, Math.max(0.015, cursor + realDur - tailStart));
+
+      if (spec.vocalFilter) {
+        // Dry CSM K-Touch announcer vocal shaping (cleans out sub-rumble & bright synth hiss to match Mark Okita dry chant timbre!)
+        const hp = ctx.createBiquadFilter();
+        hp.type = "highpass";
+        hp.frequency.setValueAtTime(140, cursor);
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.setValueAtTime(4200, cursor);
+        sSrc.connect(hp);
+        hp.connect(lp);
+        lp.connect(sGain);
+      } else {
+        sSrc.connect(sGain);
+      }
       sGain.connect(ctx.destination);
       sSrc.start(cursor, safeStart, suffixDur);
       audio.activeNodes.push({ source: sSrc, gain: sGain });
@@ -1973,8 +2208,8 @@
 
       // In Standard mode, pace audio cue spacing to match the summon symbol's skeleton->fill->flash reveal (~1.18s min)
       const stepGap = vfxQuality === "standard"
-        ? Math.max(suffixDur + 0.14, 1.18)
-        : (suffixDur + 0.075);
+        ? Math.max(realDur + 0.14, 1.18)
+        : (realDur + 0.075);
       cursor += stepGap;
     });
 
@@ -2011,7 +2246,7 @@
     hideBookerEmergedCard();
     closeDrawer();
     cancelChoreography();
-    audio.loadRealAudio();
+    audio.warmupCore();
     preloadKTouchVoices(era);
     if (driver3D) {
       if (beltForm !== "complete" && driver3D.setKTouchOperating) {
@@ -2056,7 +2291,7 @@
     closeDrawer();
     cancelChoreography();
     isActivatingComplete = true;
-    audio.loadRealAudio();
+    audio.warmupCore();
     if (stageHoverPill) stageHoverPill.classList.add("hidden");
 
     if (driver3D && beltForm !== "complete" && driver3D.setKTouchOperating) {
@@ -2093,7 +2328,7 @@
             triggerCameraSlam();
             syncVFXOrigin();
             vfx.triggerCompleteFusion(era);
-            if (vfxQuality !== "lite") flashScreen();
+            if (vfxQuality === "standard") flashScreen();
             setAnnouncement("COMPLETE LOCK", isNeo ? "左右握把推合锁紧 · 神主 21 形态完成！" : "左右握把推合锁紧 · 完全形态完成！");
           }
         },
@@ -2133,7 +2368,7 @@
     }
     if (!instant && beltForm === "complete" && driver3D && driver3D.startCompleteHardwareExit) {
       isActivatingComplete = true;
-      audio.loadRealAudio();
+      audio.warmupCore();
       driver3D.startCompleteHardwareExit({
         onPhase: (phase) => {
           if (phase === "exit_open") {
@@ -2176,7 +2411,7 @@
     closeDrawer();
     cancelChoreography();
     if (driver3D && driver3D.setKTouchOperating) driver3D.setKTouchOperating(false);
-    audio.loadRealAudio();
+    audio.warmupCore();
     playBeltLatchOpenOnly();
     openBeltVisualOnly();
   }
@@ -2187,10 +2422,18 @@
     closeDrawer();
     cancelChoreography();
     const card = holsterInsertedCard;
+    const prevCard = activeFormState.card || null;
     holsterTriggeredCard = card;
     holsterInsertedCard = null;
     holsterCardState = "triggered";
     const cardImg = getCardImage(card.thumb);
+    const cinemaMeta = (vfxQuality === "cinema" && driver3D && driver3D.getVFXCinemaMeta)
+      ? driver3D.getVFXCinemaMeta(card)
+      : null;
+    const slamCol = (cinemaMeta && cinemaMeta.accentColor) || card.coreColor || "#e6005c";
+    const buildupMeta = cinemaMeta && cinemaMeta.isCustom
+      ? { ...card, _cinemaCustom: true, _cinemaColor: cinemaMeta.accentColor }
+      : card;
 
     if (driver3D && driver3D.triggerHolsteredCard) {
       driver3D.triggerHolsteredCard(card.coreColor || "#e6005c");
@@ -2198,7 +2441,7 @@
     if (stageHoverPill) stageHoverPill.classList.add("hidden");
     triggerCameraSlam();
     syncVFXOrigin();
-    vfx.triggerCloseSlam(card.coreColor || "#e6005c", card.prefixType || "kamen");
+    vfx.triggerCloseSlam(slamCol, card.prefixType || "kamen", Boolean(cinemaMeta && cinemaMeta.isCustom));
     setAnnouncement(card.typeLabel, card.cardName);
     if (driver3D) updateViewUI(driver3D.viewMode);
     updateHUD();
@@ -2207,16 +2450,16 @@
     if (handle) {
       syncVFXOrigin();
       if (driver3D && driver3D.triggerVFXBuildup) {
-        driver3D.triggerVFXBuildup(card, handle.climaxDelay, "holster");
+        driver3D.triggerVFXBuildup(card, handle.climaxDelay, "holster", prevCard);
       }
-      vfx.triggerBuildup(cardImg, card.coreColor || "#e6005c", handle.climaxDelay, card);
+      vfx.triggerBuildup(cardImg, slamCol, handle.climaxDelay, buildupMeta);
 
       const targetTime = handle.startCtxTime + Math.max(0.15, handle.climaxDelay - 0.35);
       let fired = false;
       const tick = () => {
         if (!fired && audio.getCurrentTime() >= targetTime) {
           fired = true;
-          fireClimaxCGI(card, "holster");
+          fireClimaxCGI(card, "holster", prevCard);
           activeRafId = null;
           return;
         }
@@ -2226,11 +2469,11 @@
     } else {
       const fallbackDelay = Math.max(0.65, Math.min(2.2, card.sfxClimax || 1.35));
       if (driver3D && driver3D.triggerVFXBuildup) {
-        driver3D.triggerVFXBuildup(card, fallbackDelay, "holster");
+        driver3D.triggerVFXBuildup(card, fallbackDelay, "holster", prevCard);
       }
-      vfx.triggerBuildup(cardImg, card.coreColor || "#e6005c", fallbackDelay, card);
+      vfx.triggerBuildup(cardImg, slamCol, fallbackDelay, buildupMeta);
       flyEndTimer = setTimeout(() => {
-        fireClimaxCGI(card, "holster");
+        fireClimaxCGI(card, "holster", prevCard);
         flyEndTimer = null;
       }, Math.round(fallbackDelay * 1000));
     }
@@ -2254,23 +2497,31 @@
 
     cancelChoreography();
     const card = insertedCard;
+    const prevCard = activeFormState.card || null;
     const cardImg = getCardImage(card.thumb);
+    const cinemaMeta = (vfxQuality === "cinema" && driver3D && driver3D.getVFXCinemaMeta)
+      ? driver3D.getVFXCinemaMeta(card)
+      : null;
+    const buildupCol = (cinemaMeta && cinemaMeta.accentColor) || card.coreColor || "#e6005c";
+    const buildupMeta = cinemaMeta && cinemaMeta.isCustom
+      ? { ...card, _cinemaCustom: true, _cinemaColor: cinemaMeta.accentColor }
+      : card;
     closeBeltVisualOnly(card);
 
     const handle = await audio.playManualTransform(card, driverMode, closeOffsetSec);
     if (handle) {
       syncVFXOrigin();
       if (driver3D && driver3D.triggerVFXBuildup) {
-        driver3D.triggerVFXBuildup(card, handle.climaxDelay, "base");
+        driver3D.triggerVFXBuildup(card, handle.climaxDelay, "base", prevCard);
       }
-      vfx.triggerBuildup(cardImg, card.coreColor || "#e6005c", handle.climaxDelay, card);
+      vfx.triggerBuildup(cardImg, buildupCol, handle.climaxDelay, buildupMeta);
 
       const targetTime = handle.startCtxTime + Math.max(0.15, handle.climaxDelay - 0.35);
       let fired = false;
       const tick = () => {
         if (!fired && audio.getCurrentTime() >= targetTime) {
           fired = true;
-          fireClimaxCGI(card, "base");
+          fireClimaxCGI(card, "base", prevCard);
           activeRafId = null;
           return;
         }
@@ -2280,11 +2531,11 @@
     } else {
       const fallbackDelay = Math.max(0.65, Math.min(2.2, card.sfxClimax || 1.35));
       if (driver3D && driver3D.triggerVFXBuildup) {
-        driver3D.triggerVFXBuildup(card, fallbackDelay, "base");
+        driver3D.triggerVFXBuildup(card, fallbackDelay, "base", prevCard);
       }
-      vfx.triggerBuildup(cardImg, card.coreColor || "#e6005c", fallbackDelay, card);
+      vfx.triggerBuildup(cardImg, buildupCol, fallbackDelay, buildupMeta);
       flyEndTimer = setTimeout(() => {
-        fireClimaxCGI(card, "base");
+        fireClimaxCGI(card, "base", prevCard);
         flyEndTimer = null;
       }, Math.round(fallbackDelay * 1000));
     }
@@ -2324,6 +2575,7 @@
     if (stageHoverPill) stageHoverPill.classList.add("hidden");
     setAnnouncement("READY", "NONE · 拉开握把后点击卡盒变身 DECADE");
     updateHUD();
+    prewarmActiveBookerCards({ delayMs: 400 });
   }
 
   function setDriverMode(mode) {
@@ -2367,6 +2619,7 @@
     if (driver3D) updateViewUI(driver3D.viewMode);
     setAnnouncement("MODE SWITCH", next === "neo" ? "品红基础态（新十年卡池）· 状态已重置为 NONE" : "白帝基础态（旧十年卡池）· 状态已重置为 NONE");
     updateHUD();
+    prewarmActiveBookerCards({ delayMs: 400 });
     requestAnimationFrame(syncVFXOrigin);
   }
 
@@ -2380,7 +2633,7 @@
     if (driver3D || !window.Decadriver3D || !driverStageEl) return;
     driver3D = new window.Decadriver3D(driverStageEl, {
       onWingGrabStart: () => {
-        audio.loadRealAudio();
+        audio.warmupCore();
       },
       onToggleBelt: () => {
         toggleBelt();
@@ -2437,7 +2690,10 @@
               : `${coreName} · 通过左腰卡盒选卡插入`,
             booker: (beltForm === "complete" || isGripOpen)
               ? (useCustomBooker ? "点击 Ride Booker 卡盒 · 打开自定义卡盒方案" : "点击 Ride Booker 卡盒 · 查看当前可用变身/技能卡")
-              : "请先拉开驱动器握把后再点击 Ride Booker 选卡"
+              : "请先拉开驱动器握把后再点击 Ride Booker 选卡",
+            right_hip_ktouch: isNeo
+              ? "点击空白卡扣 · 召唤神主终端 21"
+              : "点击空白卡扣 · 召唤神主终端"
           };
           stageHoverPill.textContent = labels[info.part] || "";
         } else if (info.kind === "ktouch_green_btn") {
@@ -2488,7 +2744,7 @@
         }
       },
       onBookerClick: () => {
-        audio.loadRealAudio();
+        audio.warmupCore();
         const isGripOpen = currentState === STATE.OPENED || currentState === STATE.CARD_INSERTED;
         if (beltForm === "base" && !isGripOpen) {
           playClassicTouchChime(CLASSIC_KTOUCH_CANCEL_URL, 0.72);
@@ -2502,6 +2758,17 @@
           useCustomBooker ? "自定义卡盒卡片已弹出 · 点击进入自配方案" : "卡盒卡片已弹出 · 点击查看当前可用卡片"
         );
       },
+      onRightHipSummonKTouch: () => {
+        if (beltForm !== "base") return;
+        const isGripOpen = currentState === STATE.OPENED || currentState === STATE.CARD_INSERTED || (driver3D && driver3D.openProgress >= 0.65);
+        if (!isGripOpen) return;
+        audio.warmupCore();
+        triggerHaptic(28);
+        hideBookerEmergedCard();
+        if (drawerState.open) closeDrawer();
+        preloadKTouchVoices(driverMode);
+        if (driver3D) driver3D.setViewMode("ktouch");
+      },
       onKTouchTileClick: (tile, res, meta = {}) => {
         if (!res) return;
         const era = res.era || driverMode;
@@ -2509,9 +2776,16 @@
         const ktLabel = isNeo ? "K-TOUCH 21" : "K-TOUCH";
         const summonMap = isNeo ? NEO_FINAL_SUMMON_MAP : CLASSIC_FINAL_SUMMON_MAP;
 
-        if (!res.needsCard && tile && driver3D && driver3D.triggerVFXKTouchTileTap) {
+        const isFreshRiderTap = Boolean(
+          !res.needsCard &&
+          tile &&
+          (res.action === "summon_select" || (res.action === "toggle" && !res.wasAlreadyLit))
+        );
+        if (!res.needsCard && res.action !== "summon_duplicate") {
           triggerHaptic(15);
-          driver3D.triggerVFXKTouchTileTap(tile.row, tile.col, tile.color || "#ff2855");
+        }
+        if (isFreshRiderTap && driver3D && driver3D.triggerVFXKTouchTileTap) {
+          driver3D.triggerVFXKTouchTileTap(tile.row, tile.col, tile.color || "#ff2855", tile.id, era);
         }
 
         if (res.needsCard) {
@@ -2655,7 +2929,12 @@
       }
     });
     driver3D.setMode(driverMode);
-    if (driver3D.setVFXQuality) driver3D.setVFXQuality(vfxQuality);
+    if (!hasSavedVfxQuality && driver3D.getRecommendedVFXQuality) {
+      applyVFXQuality(driver3D.getRecommendedVFXQuality(), { persist: false });
+    } else if (driver3D.setVFXQuality) {
+      driver3D.setVFXQuality(vfxQuality);
+    }
+    applyFpsCap(targetFpsCap, { persist: false });
     updateViewUI(driver3D.viewMode);
     updateHUD();
   }
@@ -2682,11 +2961,11 @@
     btnVfxQuality.addEventListener("click", () => {
       const idx = VFX_QUALITY_ORDER.indexOf(vfxQuality);
       const next = VFX_QUALITY_ORDER[(idx + 1) % VFX_QUALITY_ORDER.length];
-      applyVFXQuality(next);
+      applyVFXQuality(next, { persist: true });
       setAnnouncement("VFX LEVEL", `特效档位：${VFX_QUALITY_SHORT[next]}`);
     });
   }
-  applyVFXQuality(vfxQuality);
+  applyVFXQuality(vfxQuality, { persist: false });
 
   if (btnSound) {
     btnSound.addEventListener("click", () => {
@@ -2703,6 +2982,26 @@
 
   if (btnReset) btnReset.addEventListener("click", resetDriver);
 
+  if (btnFpsCap) {
+    btnFpsCap.addEventListener("click", () => {
+      const next = targetFpsCap >= 60 ? 30 : 60;
+      applyFpsCap(next, { persist: true });
+      setAnnouncement("FPS LIMIT", `帧率切换：${next} FPS`);
+    });
+  }
+  applyFpsCap(targetFpsCap, { persist: false });
+
+  if (btnHideUi) {
+    btnHideUi.addEventListener("click", () => {
+      setUiHiddenMode(true);
+    });
+  }
+  if (btnRestoreUi) {
+    btnRestoreUi.addEventListener("click", () => {
+      setUiHiddenMode(false);
+    });
+  }
+
   if (bookerEmergedCardBtn) {
     bookerEmergedCardBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -2717,6 +3016,7 @@
     if (e.key === "Escape") {
       if (drawerState.open) closeDrawer();
       else if (bookerEmergedVisible) hideBookerEmergedCard();
+      else if (uiHiddenMode) setUiHiddenMode(false);
       return;
     }
     if (e.code === "Space") {
@@ -2724,6 +3024,8 @@
       toggleBelt();
     } else if (e.key === "r" || e.key === "R") {
       resetDriver();
+    } else if (e.key === "h" || e.key === "H") {
+      setUiHiddenMode(!uiHiddenMode);
     }
   });
 
@@ -2738,10 +3040,33 @@
     e.preventDefault();
   });
 
+  // Pause 3D/2D render loops & suspend WebAudio when backgrounded or screen-locked; resume cleanly on return
+  const syncBackgroundState = (hidden) => {
+    if (driver3D && driver3D.setPaused) driver3D.setPaused(hidden);
+    if (vfx && vfx.setPaused) vfx.setPaused(hidden);
+    if (hidden) {
+      if (audio.suspendForBackground) audio.suspendForBackground();
+    } else {
+      if (audio.resumeFromBackground) audio.resumeFromBackground();
+    }
+  };
+  document.addEventListener("visibilitychange", () => {
+    syncBackgroundState(Boolean(document.hidden));
+  });
+  window.addEventListener("pagehide", () => syncBackgroundState(true));
+  window.addEventListener("pageshow", () => syncBackgroundState(false));
+  // Ensure suspended Android AudioContext resumes immediately on next touch after unlock/return
+  window.addEventListener("pointerdown", () => {
+    if (audio.ctx && audio.ctx.state === "suspended") {
+      audio.ctx.resume().catch(() => {});
+    }
+  }, true);
+
   // Boot
   renderDriverVisuals(driverMode);
   window.loadRealCardCatalog().then((cards) => {
     allCards = cards;
     updateHUD();
+    prewarmActiveBookerCards({ delayMs: 800 });
   });
 })();

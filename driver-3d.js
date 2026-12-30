@@ -1,7 +1,7 @@
 import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/GLTFLoader.js";
-import { CompleteBeltController, COMPLETE_ALIGNMENT } from "./ktouch-3d.js?v=20261224s7";
-import { DecadeVFX3D } from "./vfx-3d.js?v=20261224s7";
+import { CompleteBeltController, COMPLETE_ALIGNMENT, loadGLBSafe } from "./ktouch-3d.js?v=20261230opt16";
+import { DecadeVFX3D } from "./vfx-3d.js?v=20261230opt16";
 
 /**
  * High-Detail 360° Decadriver & Neo Decadriver 3D Engine (Route A PBR-Refined)
@@ -89,7 +89,33 @@ class Decadriver3D {
       castBumpTex: this.castBumpTex,
       concentricAluTex: this.concentricAluTex,
       bezelAOTex: this.bezelAOTex,
-      coreReticleTex: this.coreReticleTex
+      coreReticleTex: this.coreReticleTex,
+      onEraLoaded: (_era, group, rig, onReady) => {
+        // Async parallel shader compile (with real scene lights/envMap!) BEFORE revealing Complete GLB
+        // Eliminates 569ms K-Touch first-draw freeze & 187ms sliding-card shader compile stall!
+        if (this.renderer && this.camera && group && !this._contextLost && typeof this.renderer.compileAsync === "function") {
+          const prevVis = group.visible;
+          const prevSlideVis = rig && rig.slidingCardMesh ? rig.slidingCardMesh.visible : false;
+          const prevHolsterVis = rig && rig.holsteredCardMesh ? rig.holsteredCardMesh.visible : false;
+          group.visible = true;
+          if (rig && rig.slidingCardMesh) rig.slidingCardMesh.visible = true;
+          if (rig && rig.holsteredCardMesh) rig.holsteredCardMesh.visible = true;
+          const p = this.renderer.compileAsync(group, this.camera, this.scene);
+          // Immediately hide again so renderer.render() stays 100% smooth at 30 FPS while GPU compiles in background!
+          group.visible = prevVis;
+          if (rig && rig.slidingCardMesh) rig.slidingCardMesh.visible = prevSlideVis;
+          if (rig && rig.holsteredCardMesh) rig.holsteredCardMesh.visible = prevHolsterVis;
+          p.then(() => {
+            if (typeof onReady === "function") onReady();
+            this.markShadowDirty();
+          }).catch(() => {
+            if (typeof onReady === "function") onReady();
+            this.markShadowDirty();
+          });
+          return true;
+        }
+        return false;
+      }
     });
     this.completeBeltOffset = this.completeController.completeBeltOffset;
     this.ktouchDockedOffset = this.completeController.ktouchDockedOffset;
@@ -98,7 +124,25 @@ class Decadriver3D {
       scene: this.scene,
       rootGroup: this.rootGroup,
       baseBeltGroup: this.baseBeltGroup,
-      completeController: this.completeController
+      completeController: this.completeController,
+      onCinemaCreated: (cinemaRig) => {
+        // Precompile ONLY the 2 core stage film shaders (not all 20+ hidden rider rigs!) -> <8ms, zero 750ms stall!
+        if (this.renderer && this.camera && cinemaRig && cinemaRig.stageMesh && !this._contextLost && typeof this.renderer.compileAsync === "function") {
+          setTimeout(() => {
+            if (this._contextLost || !this.renderer || !cinemaRig || !cinemaRig.stageMesh) return;
+            try {
+              const prevGVis = cinemaRig.group.visible;
+              const prevMVis = cinemaRig.stageMesh.visible;
+              cinemaRig.group.visible = true;
+              cinemaRig.stageMesh.visible = true;
+              const p = this.renderer.compileAsync(cinemaRig.stageMesh, this.camera, this.scene);
+              cinemaRig.stageMesh.visible = prevMVis;
+              cinemaRig.group.visible = prevGVis;
+              p.catch(() => {});
+            } catch (_e) {}
+          }, 16);
+        }
+      }
     });
     this._applyModeMaterials(this.mode);
     this._bindEvents();
@@ -114,20 +158,152 @@ class Decadriver3D {
 
     this.camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 80);
     this.camera.position.set(0, 0.2, this.baseDistance);
+    this._applyAspectCameraAdjust(w, h);
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true,
-      powerPreference: "high-performance",
-      preserveDrawingBuffer: true
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this._paused = false;
+    this._contextLost = false;
+    this._rafId = null;
+    this._isLowWebGL = false;
+    this._isMobile = Boolean(window.AndroidHaptics) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+    this._targetFps = this._isMobile ? 30 : 60;
+    this._renderedFrames = 0;
+    this._gpuRendererName = "";
+    this._lastActivityAt = performance.now();
+    this._lastRenderNow = performance.now();
+    this._emaFrameMs = 16.6;
+    this._lastDprAdjustAt = 0;
+
+    const createRenderer = () => {
+      try {
+        return new THREE.WebGLRenderer({
+          // Disable 4x MSAA on high-DPI mobile screens: DPR 2.0 without MSAA is much sharper AND ~2.5x faster
+          // on Adreno/Mali tile-based GPUs than low-DPR + 4x MSAA (avoids GMEM tile bin overflow!)
+          antialias: !this._isMobile,
+          alpha: true,
+          powerPreference: "high-performance",
+          preserveDrawingBuffer: false
+        });
+      } catch (_err1) {
+        this._isLowWebGL = true;
+        return new THREE.WebGLRenderer({
+          antialias: false,
+          alpha: true,
+          preserveDrawingBuffer: false,
+          failIfMajorPerformanceCaveat: false
+        });
+      }
+    };
+
+    this.renderer = createRenderer();
+    const caps = this.renderer.capabilities || {};
+    const isWebGL2 = Boolean(caps.isWebGL2);
+    const maxTexSize = caps.maxTextureSize || 2048;
+    if (!isWebGL2 || maxTexSize < 4096) {
+      this._isLowWebGL = true;
+    }
+
+    const dprCap = this._isLowWebGL ? 1.5 : 2;
+    this._baseDpr = Math.min(window.devicePixelRatio || 1, dprCap);
+    this._curDpr = this._baseDpr;
+    // Keep mobile sharp (>= 1.65) so 3D belt & cards never look blurry on 1080p+ phones
+    this._minAdaptiveDpr = Math.min(this._baseDpr, this._isMobile ? 1.65 : 1.15);
+    this.renderer.setPixelRatio(this._curDpr);
     this.renderer.setSize(w, h);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (this._isLowWebGL) {
+      this.renderer.shadowMap.enabled = false;
+    } else {
+      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.type = this._isMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
+      // On-motion-only shadow updates: keeps 100% real belt shadows while eliminating
+      // per-frame shadow passes during camera orbit and the entire 4s VFX climax!
+      this.renderer.shadowMap.autoUpdate = false;
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    try {
+      const gl = this.renderer.getContext();
+      const dbg = gl && gl.getExtension("WEBGL_debug_renderer_info");
+      const gpuName = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : (gl ? gl.getParameter(gl.RENDERER) : "-");
+      this._gpuRendererName = String(gpuName || "-");
+      // Lightweight WebGL upload & shader compile timing probes for diagnostic breakdown
+      if (gl && !gl.__dcdPerfWrapped) {
+        gl.__dcdPerfWrapped = true;
+        const origTexImage2D = gl.texImage2D.bind(gl);
+        gl.texImage2D = function () {
+          const t0 = performance.now();
+          const ret = origTexImage2D.apply(gl, arguments);
+          const ms = performance.now() - t0;
+          if (window.__dcdPerf) window.__dcdPerf.addUpload(ms);
+          return ret;
+        };
+        const origTexSubImage2D = gl.texSubImage2D.bind(gl);
+        gl.texSubImage2D = function () {
+          const t0 = performance.now();
+          const ret = origTexSubImage2D.apply(gl, arguments);
+          const ms = performance.now() - t0;
+          if (window.__dcdPerf) window.__dcdPerf.addUpload(ms);
+          return ret;
+        };
+        const origLinkProgram = gl.linkProgram.bind(gl);
+        gl.linkProgram = function () {
+          const t0 = performance.now();
+          const ret = origLinkProgram.apply(gl, arguments);
+          const ms = performance.now() - t0;
+          if (window.__dcdPerf) window.__dcdPerf.addShader(ms);
+          return ret;
+        };
+        const origCompileShader = gl.compileShader.bind(gl);
+        gl.compileShader = function () {
+          const t0 = performance.now();
+          const ret = origCompileShader.apply(gl, arguments);
+          const ms = performance.now() - t0;
+          if (window.__dcdPerf) window.__dcdPerf.addShader(ms);
+          return ret;
+        };
+      }
+    } catch (_e) {}
+
+    // Report WebGL & GPU diagnostics to optional bottom bar
+    if (window.__dcdDiag) {
+      window.__dcdDiag.setMeta("gl", isWebGL2 ? "WebGL2" : "WebGL1");
+      window.__dcdDiag.setMeta("dpr", this.renderer.getPixelRatio().toFixed(2));
+      window.__dcdDiag.setMeta("gpu", this._gpuRendererName.slice(0, 32));
+    }
+
+    // WebGL context loss / restore recovery (prevents permanent black screen after Android backgrounding)
+    this.renderer.domElement.addEventListener("webglcontextlost", (ev) => {
+      ev.preventDefault();
+      this._contextLost = true;
+      if (this._rafId) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+      if (window.__dcdDiag) {
+        window.__dcdDiag.log("WEBGL", "webglcontextlost — waiting for restore", true);
+      }
+    }, false);
+
+    this.renderer.domElement.addEventListener("webglcontextrestored", () => {
+      this._contextLost = false;
+      this._buildStudioEnv();
+      this.scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m) m.needsUpdate = true;
+        }
+      });
+      if (window.__dcdDiag) {
+        window.__dcdDiag.log("WEBGL", "webglcontextrestored — resumed", false);
+      }
+      if (!this._paused && !this._rafId) {
+        this.lastTick = performance.now();
+        this._startLoop();
+      }
+    }, false);
 
     this.renderer.domElement.className = "driver-3d-canvas";
     this.container.appendChild(this.renderer.domElement);
@@ -184,22 +360,35 @@ class Decadriver3D {
     addLobe(256, 102, 110, 48, "230,234,240", 0.24);
     addLobe(256, 168, 160, 44, "215,218,224", 0.22);
 
-    const envTex = new THREE.CanvasTexture(c);
-    envTex.colorSpace = THREE.SRGBColorSpace;
-    envTex.mapping = THREE.EquirectangularReflectionMapping;
+    try {
+      const envTex = new THREE.CanvasTexture(c);
+      envTex.colorSpace = THREE.SRGBColorSpace;
+      envTex.mapping = THREE.EquirectangularReflectionMapping;
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    envScene.add(
-      new THREE.Mesh(
-        new THREE.SphereGeometry(20, 48, 24),
-        new THREE.MeshBasicMaterial({ map: envTex, side: THREE.BackSide })
-      )
-    );
-    const envRT = pmrem.fromScene(envScene, 0.04);
-    this.scene.environment = envRT.texture;
-    pmrem.dispose();
-    envTex.dispose();
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.add(
+        new THREE.Mesh(
+          new THREE.SphereGeometry(20, 48, 24),
+          new THREE.MeshBasicMaterial({ map: envTex, side: THREE.BackSide })
+        )
+      );
+      const envRT = pmrem.fromScene(envScene, 0.04);
+      if (this._envRT) this._envRT.dispose();
+      this._envRT = envRT;
+      this.scene.environment = envRT.texture;
+      pmrem.dispose();
+      envTex.dispose();
+    } catch (err) {
+      // Fallback for legacy WebGL1 GPUs lacking float/half-float render targets for PMREM
+      if (!this._fallbackHemiLight) {
+        this._fallbackHemiLight = new THREE.HemisphereLight(0xf5f7fa, 0x2c2f36, 1.15);
+        this.scene.add(this._fallbackHemiLight);
+      }
+      if (window.__dcdDiag) {
+        window.__dcdDiag.log("WEBGL", "PMREM fallback to HemisphereLight: " + (err && err.message ? err.message : err), false);
+      }
+    }
   }
 
   _buildLights() {
@@ -208,7 +397,8 @@ class Decadriver3D {
     const key = new THREE.DirectionalLight(0xfffaf2, 2.25);
     key.position.set(2.6, 4.2, 5.2);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    const shadowRes = this._isMobile ? 1024 : 2048;
+    key.shadow.mapSize.set(shadowRes, shadowRes);
     key.shadow.camera.left = -5.2;
     key.shadow.camera.right = 5.2;
     key.shadow.camera.top = 3.2;
@@ -1157,7 +1347,7 @@ class Decadriver3D {
     this.rightHipMount.add(rightHipPlate);
 
     this.rightHipHitbox = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 0.95, 0.45),
+      new THREE.BoxGeometry(1.55, 1.35, 0.85),
       new THREE.MeshBasicMaterial({ visible: false })
     );
     this.rightHipHitbox.position.set(0, 0, 0.14);
@@ -1167,7 +1357,8 @@ class Decadriver3D {
 
   _loadRideBookerGLB() {
     const loader = new GLTFLoader();
-    loader.load(
+    loadGLBSafe(
+      loader,
       "assets/models/ride_booker.glb",
       (gltf) => {
         const sceneRoot = gltf.scene;
@@ -1232,11 +1423,12 @@ class Decadriver3D {
         } else {
           this.rideBookerAnchor.add(sceneRoot);
         }
+        this.markShadowDirty();
       },
-      undefined,
       (err) => {
         console.warn("Failed to load ride_booker.glb:", err);
-      }
+      },
+      "booker"
     );
   }
 
@@ -1566,7 +1758,8 @@ class Decadriver3D {
 
   _loadDecadriverGLB() {
     const loader = new GLTFLoader();
-    loader.load(
+    loadGLBSafe(
+      loader,
       "./assets/models/decadriver.glb",
       (gltf) => {
         const sceneRoot = gltf.scene;
@@ -1847,11 +2040,18 @@ class Decadriver3D {
         this.glbLoaded = true;
         this._applyModeMaterials(this.mode);
         this._syncGLBArticulation();
+        this.markShadowDirty();
+        // Gently warm up ONLY the currently active era's Complete GLB after base belt renders
+        setTimeout(() => {
+          if (this.completeController && !this._contextLost) {
+            this.completeController.ensureEraInitialized(this.mode);
+          }
+        }, 1500);
       },
-      undefined,
       (err) => {
         console.error("Failed to load decadriver.glb:", err);
-      }
+      },
+      "base"
     );
   }
 
@@ -2088,6 +2288,7 @@ class Decadriver3D {
       }
       updateNDC(e);
       if (!pointerMode) {
+        if (e.pointerType === "touch") return;
         this.raycaster.setFromCamera(this.pointerNDC, this.camera);
         const stagedHitbox = getActiveStagedHitbox();
         const stagedHits = stagedHitbox ? this.raycaster.intersectObject(stagedHitbox, false) : [];
@@ -2149,7 +2350,8 @@ class Decadriver3D {
           this.hoveredWing = null;
           dom.style.cursor = nextKey ? "pointer" : "grab";
         } else {
-          // Base Form (in ANY viewMode: overview / driver / ktouch): direct grip pull/push & Ride Booker click!
+          // Base Form (in ANY viewMode: overview / driver / ktouch): direct grip pull/push, Ride Booker click,
+          // and right-hip blank clasp click when handle is pulled open to summon K-Touch!
           if (kt) kt.setHoveredTile(null);
           const wingHits = this.raycaster.intersectObjects([this.wingLeftHitbox, this.wingRightHitbox], false);
           const centerHits = !wingHits.length
@@ -2158,6 +2360,11 @@ class Decadriver3D {
           const bookerHits = (!wingHits.length && !centerHits.length && this.bookerHitbox)
             ? this.raycaster.intersectObject(this.bookerHitbox, false)
             : [];
+          const isHandleOpen = this.state === "opened" || this.state === "card_inserted" || this.openProgress >= 0.65;
+          const rightHipHits = (
+            !wingHits.length && !centerHits.length && !bookerHits.length &&
+            isHandleOpen && this.rightHipMount && this.rightHipMount.visible && this.rightHipHitbox
+          ) ? this.raycaster.intersectObject(this.rightHipHitbox, false) : [];
 
           let nextKey = null;
           let hoverPayload = null;
@@ -2173,6 +2380,10 @@ class Decadriver3D {
             this.hoveredWing = null;
             nextKey = "booker";
             hoverPayload = { kind: "assembly", part: "booker" };
+          } else if (rightHipHits.length) {
+            this.hoveredWing = null;
+            nextKey = "right_hip_ktouch";
+            hoverPayload = { kind: "assembly", part: "right_hip_ktouch" };
           } else {
             this.hoveredWing = null;
           }
@@ -2332,7 +2543,7 @@ class Decadriver3D {
         startPitch = this.targetPitch;
         dom.style.cursor = pointerMode === "ktouch-swipe" ? "pointer" : "grabbing";
       } else {
-        // Base Form: direct wing pull/push (click OR drag!) and Ride Booker click in ANY view!
+        // Base Form: direct wing pull/push (click OR drag!), Ride Booker click, and open-handle right-clasp K-Touch summon!
         const wingHits = this.raycaster.intersectObjects([this.wingLeftHitbox, this.wingRightHitbox], false);
         const centerHits = !wingHits.length
           ? this.raycaster.intersectObject(this.driverOverviewHitbox, false)
@@ -2340,6 +2551,11 @@ class Decadriver3D {
         const bookerHits = (!wingHits.length && !centerHits.length && this.bookerHitbox)
           ? this.raycaster.intersectObject(this.bookerHitbox, false)
           : [];
+        const isHandleOpen = this.state === "opened" || this.state === "card_inserted" || this.openProgress >= 0.65;
+        const rightHipHits = (
+          !wingHits.length && !centerHits.length && !bookerHits.length &&
+          isHandleOpen && this.rightHipMount && this.rightHipMount.visible && this.rightHipHitbox
+        ) ? this.raycaster.intersectObject(this.rightHipHitbox, false) : [];
 
         if (wingHits.length) {
           pointerMode = wingHits[0].object.userData.wingSide === "left" ? "wing-left" : "wing-right";
@@ -2358,6 +2574,12 @@ class Decadriver3D {
           startYaw = this.targetYaw;
           startPitch = this.targetPitch;
           dom.style.cursor = "grabbing";
+        } else if (rightHipHits.length) {
+          pointerMode = "direct-right_hip_ktouch";
+          this.autoSpin = false;
+          startYaw = this.targetYaw;
+          startPitch = this.targetPitch;
+          dom.style.cursor = "pointer";
         } else {
           pointerMode = "orbit";
           this.autoSpin = false;
@@ -2380,7 +2602,7 @@ class Decadriver3D {
         }
       }
       if (e.pointerId !== activePid) return;
-      try { dom.releasePointerCapture(activePid); } catch {}
+      try { dom.releasePointerCapture(activePid); } catch (_e) {}
       const finishedMode = pointerMode;
       const wasStagedDrag = stagedDragActive;
       stagedDragActive = false;
@@ -2431,6 +2653,8 @@ class Decadriver3D {
           }
         } else if (part === "booker") {
           if (this.callbacks.onBookerClick) this.callbacks.onBookerClick();
+        } else if (part === "right_hip_ktouch") {
+          if (this.callbacks.onRightHipSummonKTouch) this.callbacks.onRightHipSummonKTouch();
         }
       } else if (!dragged && finishedMode === "ktouch-green-btn" && this.completeController) {
         const res = this.completeController.pressGreenButton();
@@ -2450,18 +2674,61 @@ class Decadriver3D {
     // Smooth mouse-wheel model zoom (scroll up = larger, scroll down = smaller; clicking any of the 3 main view buttons resets size & angle!)
     dom.addEventListener("wheel", (e) => {
       e.preventDefault();
+      this.wakeUp();
       const zoomFactor = Math.exp(-e.deltaY * 0.0011);
       this.targetZoom = Math.max(0.55, Math.min(2.35, this.targetZoom * zoomFactor));
     }, { passive: false });
 
+    dom.addEventListener("pointerdown", () => this.wakeUp(), { passive: true });
+    dom.addEventListener("pointerup", () => this.wakeUp(), { passive: true });
+
     this._onResize = () => {
+      this.wakeUp();
       const w = Math.max(320, this.container.clientWidth || 780);
       const h = Math.max(260, this.container.clientHeight || 410);
       this.camera.aspect = w / h;
-      this.camera.updateProjectionMatrix();
+      this._applyAspectCameraAdjust(w, h);
+      const dprCap = this._isLowWebGL ? 1.5 : 2;
+      this._baseDpr = Math.min(window.devicePixelRatio || 1, dprCap);
+      this._minAdaptiveDpr = Math.min(this._baseDpr, this._isMobile ? 1.65 : 1.15);
+      if (this._curDpr > this._baseDpr) {
+        this._curDpr = this._baseDpr;
+        this.renderer.setPixelRatio(this._curDpr);
+      }
       this.renderer.setSize(w, h);
     };
     window.addEventListener("resize", this._onResize);
+  }
+
+  _applyAspectCameraAdjust(w, h) {
+    if (!this.camera) return;
+    const aspect = w / Math.max(1, h);
+    let fov = 35;
+    if (aspect < 0.85) {
+      // Narrow portrait / folded outer screen: widen FOV so belt wings & hip holsters stay inside viewport
+      fov = Math.min(46, 35 + (0.85 - aspect) * 28);
+    } else if (aspect > 2.05) {
+      // 20:9+ ultrawide landscape phones: slightly widen vertical FOV so top staged card & HUD never overlap
+      fov = Math.min(39, 35 + (aspect - 2.05) * 6);
+    }
+    if (Math.abs(this.camera.fov - fov) > 0.05) {
+      this.camera.fov = fov;
+    }
+    this.camera.updateProjectionMatrix();
+  }
+
+  getRecommendedVFXQuality() {
+    if (this._isLowWebGL) return "standard";
+    const mem = Number(navigator.deviceMemory) || 0;
+    const cores = Number(navigator.hardwareConcurrency) || 0;
+    if ((mem > 0 && mem <= 4) || (cores > 0 && cores <= 4)) return "standard";
+    const lowGpuRe = /adreno\s*\(tm\)\s*(3\d\d|4\d\d|50\d|51\d|610|612)|mali-(t|g51|g52|g57|400|450)|powervr|swiftshader|llvmpipe/i;
+    if (this._gpuRendererName && lowGpuRe.test(this._gpuRendererName)) return "standard";
+    return "cinema";
+  }
+
+  wakeUp() {
+    this._lastActivityAt = performance.now();
   }
 
   setMode(mode) {
@@ -2483,6 +2750,14 @@ class Decadriver3D {
       this.completeController.setActiveEra(this.mode);
     }
     this._applyModeMaterials(this.mode);
+    this.markShadowDirty();
+  }
+
+  markShadowDirty() {
+    this.wakeUp();
+    if (this.renderer && this.renderer.shadowMap && this.renderer.shadowMap.enabled) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
   }
 
   setBeltForm(form, { snap = false } = {}) {
@@ -2500,6 +2775,7 @@ class Decadriver3D {
     if (isComplete) {
       this.corePointLight.intensity = 0;
     }
+    this.markShadowDirty();
   }
 
   setKTouchOperating(active) {
@@ -3001,13 +3277,29 @@ class Decadriver3D {
   }
 
   _getCardTexture(url) {
-    if (this.cardTexCache.has(url)) return this.cardTexCache.get(url);
+    if (this.cardTexCache.has(url)) {
+      const existing = this.cardTexCache.get(url);
+      this.cardTexCache.delete(url);
+      this.cardTexCache.set(url, existing);
+      return existing;
+    }
     const tex = new THREE.TextureLoader().load(url, () => {
       tex.needsUpdate = true;
     });
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = 4;
     this.cardTexCache.set(url, tex);
+    const MAX_CARD_TEX = 16;
+    if (this.cardTexCache.size > MAX_CARD_TEX) {
+      const activeFront = this.cardFrontMat ? this.cardFrontMat.map : null;
+      const activeBack = this.cardBackMat ? this.cardBackMat.map : null;
+      for (const [k, t] of this.cardTexCache.entries()) {
+        if (this.cardTexCache.size <= MAX_CARD_TEX) break;
+        if (k === url || t === activeFront || t === activeBack) continue;
+        this.cardTexCache.delete(k);
+        if (t && typeof t.dispose === "function") t.dispose();
+      }
+    }
     return tex;
   }
 
@@ -3047,24 +3339,34 @@ class Decadriver3D {
     if (this.vfx3D) this.vfx3D.setQuality(level);
   }
 
-  triggerVFXCardInsert(card, target = "base") {
-    if (this.vfx3D) this.vfx3D.triggerCardInsert(card, target);
+  prewarmCustomDeck(cards) {
+    if (this.vfx3D && this.vfx3D.prewarmCustomDeck) {
+      this.vfx3D.prewarmCustomDeck(cards);
+    }
   }
 
-  triggerVFXBuildup(card, durationSec = 1.6, target = "base") {
-    if (this.vfx3D) this.vfx3D.triggerBuildup(card, durationSec, target);
+  triggerVFXCardInsert(card, target = "base", prevCard = null) {
+    if (this.vfx3D) this.vfx3D.triggerCardInsert(card, target, prevCard);
   }
 
-  triggerVFXClimax(card, target = "base") {
-    if (this.vfx3D) this.vfx3D.triggerClimax(card, target);
+  triggerVFXBuildup(card, durationSec = 1.6, target = "base", prevCard = null) {
+    if (this.vfx3D) this.vfx3D.triggerBuildup(card, durationSec, target, prevCard);
+  }
+
+  triggerVFXClimax(card, target = "base", prevCard = null) {
+    if (this.vfx3D) this.vfx3D.triggerClimax(card, target, prevCard);
+  }
+
+  getVFXCinemaMeta(card) {
+    return (this.vfx3D && this.vfx3D.getCinemaMetaForCard) ? this.vfx3D.getCinemaMetaForCard(card) : null;
   }
 
   triggerVFXKTouchInsert() {
     if (this.vfx3D) this.vfx3D.triggerKTouchInsert();
   }
 
-  triggerVFXKTouchTileTap(row, col, colorHex) {
-    if (this.vfx3D) this.vfx3D.triggerKTouchTileTap(row, col, colorHex);
+  triggerVFXKTouchTileTap(row, col, colorHex, riderId = null, era = this.mode) {
+    if (this.vfx3D) this.vfx3D.triggerKTouchTileTap(row, col, colorHex, riderId, era);
   }
 
   setVFXKTouchStandbyBeacon(active, era = this.mode) {
@@ -3191,12 +3493,117 @@ class Decadriver3D {
     };
   }
 
+  setTargetFps(fps) {
+    this._targetFps = Number(fps) >= 60 ? 60 : 30;
+    this._emaFrameMs = this._targetFps >= 60 ? 16.6 : 33.3;
+  }
+
+  getTargetFps() {
+    return this._targetFps;
+  }
+
+  setPaused(paused) {
+    const next = Boolean(paused);
+    if (this._paused === next) return;
+    this._paused = next;
+    if (next) {
+      if (this._rafId) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+    } else if (!this._contextLost && !this._rafId) {
+      this.lastTick = performance.now();
+      this._startLoop();
+    }
+  }
+
   _startLoop() {
+    if (this._paused || this._contextLost) return;
     const animate = (now) => {
+      if (this._paused || this._contextLost) {
+        this._rafId = null;
+        return;
+      }
       this._rafId = requestAnimationFrame(animate);
-      const dt = Math.min(0.05, (now - this.lastTick) * 0.001);
+      if (window.__dcdPerf) window.__dcdPerf.tickRaf();
+
+      // Idle render throttling: when belt, camera, K-Touch & VFX are completely still for >2.5s,
+      // step down to ~15 FPS to save battery & thermals (wakes in 0ms on any interaction!)
+      const vfxAnyActive = Boolean(this.vfx3D && this.vfx3D.isActive && this.vfx3D.isActive());
+      const ktAnimActive = Boolean(this.completeController && this.completeController.isHardwareAnimRunning && this.completeController.isHardwareAnimRunning());
+      const camMoving =
+        this.autoSpin ||
+        Math.abs(this.targetYaw - this.curYaw) > 0.001 ||
+        Math.abs(this.targetPitch - this.curPitch) > 0.001 ||
+        Math.abs(this.targetZoom - this.curZoom) > 0.001 ||
+        Math.abs(this.targetDist - this.curDist) > 0.002 ||
+        this.curLookAt.distanceToSquared(this.targetLookAt) > 0.00001 ||
+        Math.abs(this.recoilZ) > 0.001 ||
+        Math.abs(this.recoilShake) > 0.001;
+      const mechMoving = Boolean(
+        this.beltAnim ||
+        this.slamImpactStart > 0 ||
+        this.stagedCard ||
+        this.cardAnim ||
+        this.cardEjectAnim ||
+        this.orbChaseStart > 0 ||
+        Math.abs(this.targetOpenProgress - this.openProgress) > 0.001
+      );
+      const isSceneActive = vfxAnyActive || ktAnimActive || camMoving || mechMoving;
+      if (isSceneActive) {
+        this._lastActivityAt = now;
+      } else if (now - this._lastActivityAt > 2500 && (now - this._lastRenderNow) < 62) {
+        return;
+      }
+
+      // Manual 30 / 60 FPS frame pacing limiter (toggled directly by top-right FPS button!)
+      const is30Mode = this._targetFps <= 30;
+      const minStepMs = is30Mode ? 28.5 : (this._isMobile ? 14.2 : 0);
+      if (minStepMs > 0 && (now - this._lastRenderNow) < minStepMs) {
+        return;
+      }
+
+      const rawFrameMs = Math.max(4, Math.min(120, now - this._lastRenderNow));
+      const realGapMs = now - this._lastRenderNow;
+      this._lastRenderNow = now;
+      const _perfT0 = performance.now();
+
+      // Adaptive dynamic DPR: smoothly step down resolution only when genuinely below target FPS
+      // (30fps mode -> <24fps / >42ms; 60fps mode -> <40fps / >25ms; mobile floor locked >= 1.65)
+      if (isSceneActive) {
+        this._emaFrameMs = this._emaFrameMs * 0.90 + rawFrameMs * 0.10;
+        const adjustInterval = is30Mode ? 600 : 700;
+        const downThreshold = is30Mode ? 42 : 25;
+        const upThreshold = is30Mode ? 35 : 15.5;
+        if (now - this._lastDprAdjustAt > adjustInterval) {
+          let nextDpr = this._curDpr;
+          if (vfxAnyActive && this._emaFrameMs > downThreshold && this._curDpr > this._minAdaptiveDpr + 0.04) {
+            nextDpr = Math.max(this._minAdaptiveDpr, Math.round((this._curDpr - 0.15) * 100) / 100);
+          } else if ((!vfxAnyActive || this._emaFrameMs < upThreshold) && this._curDpr < this._baseDpr - 0.04) {
+            nextDpr = Math.min(this._baseDpr, Math.round((this._curDpr + 0.15) * 100) / 100);
+          }
+          if (Math.abs(nextDpr - this._curDpr) > 0.04) {
+            this._curDpr = nextDpr;
+            this._lastDprAdjustAt = now;
+            this.renderer.setPixelRatio(this._curDpr);
+            if (window.__dcdDiag) {
+              window.__dcdDiag.setMeta("dpr", this._curDpr.toFixed(2));
+            }
+          }
+        }
+      } else if (this._curDpr < this._baseDpr - 0.05 && now - this._lastDprAdjustAt > 900) {
+        this._curDpr = this._baseDpr;
+        this._lastDprAdjustAt = now;
+        this.renderer.setPixelRatio(this._curDpr);
+        if (window.__dcdDiag) {
+          window.__dcdDiag.setMeta("dpr", this._curDpr.toFixed(2));
+        }
+      }
+
+      const dt = Math.min(0.06, (now - this.lastTick) * 0.001);
       this.lastTick = now;
       const tSec = now * 0.001;
+      const dtScale60 = Math.max(0.25, Math.min(3.0, dt * 60));
 
       // Crisp mechanical kinematics: spring-loaded pull-open & accelerating power-slam close!
       if (this.beltAnim) {
@@ -3231,7 +3638,8 @@ class Decadriver3D {
           }
         }
       } else {
-        this.openProgress += (this.targetOpenProgress - this.openProgress) * 0.28;
+        const openAlpha = 1 - Math.pow(1 - 0.28, dtScale60);
+        this.openProgress += (this.targetOpenProgress - this.openProgress) * openAlpha;
         if (Math.abs(this.targetOpenProgress - this.openProgress) < 0.001) {
           this.openProgress = this.targetOpenProgress;
         }
@@ -3501,20 +3909,45 @@ class Decadriver3D {
         this.targetYaw += dt * 0.65;
         this.targetPitch = 0.18 + Math.sin(tSec * 0.5) * 0.08;
       }
-      this.curYaw += (this.targetYaw - this.curYaw) * 0.12;
-      this.curPitch += (this.targetPitch - this.curPitch) * 0.12;
-      this.curZoom += (this.targetZoom - this.curZoom) * 0.12;
-      this.curDist += (this.targetDist - this.curDist) * 0.12;
-      this.curLookAt.lerp(this.targetLookAt, 0.12);
-      this.recoilZ *= 0.80;
-      this.recoilShake *= 0.74;
+      const camAlpha = 1 - Math.pow(1 - 0.12, dtScale60);
+      this.curYaw += (this.targetYaw - this.curYaw) * camAlpha;
+      this.curPitch += (this.targetPitch - this.curPitch) * camAlpha;
+      this.curZoom += (this.targetZoom - this.curZoom) * camAlpha;
+      this.curDist += (this.targetDist - this.curDist) * camAlpha;
+      this.curLookAt.lerp(this.targetLookAt, camAlpha);
+      this.recoilZ *= Math.pow(0.80, dtScale60);
+      this.recoilShake *= Math.pow(0.74, dtScale60);
 
       if (this.completeController && typeof this.completeController.update === "function") {
         this.completeController.update(tSec);
       }
 
+      const _perfT1 = performance.now();
       if (this.vfx3D && typeof this.vfx3D.update === "function") {
         this.vfx3D.update(dt, tSec);
+      }
+      const _perfT2 = performance.now();
+
+      // Update directional shadow map ONLY on frames when physical shadow-casting belt/card parts move
+      if (this.renderer.shadowMap.enabled && !this.renderer.shadowMap.autoUpdate) {
+        const ktMoving = Boolean(this.completeController && this.completeController.isAnimatingShadowParts && this.completeController.isAnimatingShadowParts());
+        const baseMoving = Boolean(
+          this.beltAnim ||
+          this.slamImpactStart > 0 ||
+          this.stagedCard ||
+          this.cardAnim ||
+          this.cardEjectAnim ||
+          Math.abs(this.targetOpenProgress - this.openProgress) > 0.001
+        );
+        if (baseMoving) {
+          this.renderer.shadowMap.needsUpdate = true;
+        } else if (ktMoving) {
+          // Throttle 55-mesh Complete GLB shadow updates to every 3rd frame during K-Touch morph (-67% shadow cost)
+          this._ktShadowSkip = ((this._ktShadowSkip || 0) + 1) % 3;
+          if (this._ktShadowSkip === 0) {
+            this.renderer.shadowMap.needsUpdate = true;
+          }
+        }
       }
 
       const dist = (this.curDist / this.curZoom) - this.recoilZ;
@@ -3528,7 +3961,36 @@ class Decadriver3D {
       );
       this.camera.lookAt(this.curLookAt);
 
+      // Phase-lock 2D atmosphere VFX canvas to our exact rendered mobile frame (halves WebView compositing!)
+      if (this._isMobile && window.__decadeVfx && typeof window.__decadeVfx.renderSynced === "function") {
+        window.__decadeVfx.renderSynced(now);
+      }
+
+      const _perf = window.__dcdPerf;
+      if (_perf) {
+        _perf._frameUploadMs = 0;
+        _perf._frameUploadCnt = 0;
+        _perf._frameShaderMs = 0;
+      }
+      const _perfT3 = performance.now();
       this.renderer.render(this.scene, this.camera);
+      const _perfT4 = performance.now();
+      this._renderedFrames++;
+
+      if (_perf) {
+        const upMs = _perf._frameUploadMs;
+        const upCnt = _perf._frameUploadCnt;
+        const shdMs = _perf._frameShaderMs;
+        const renderTotalMs = _perfT4 - _perfT3;
+        const glOnlyMs = Math.max(0, renderTotalMs - upMs - shdMs);
+        const jsMs = (_perfT1 - _perfT0) + (_perfT3 - _perfT2);
+        const v3dMs = _perfT2 - _perfT1;
+        let phaseTag = "";
+        if (this.vfx3D && this.vfx3D._sharedCinemaRig && this.vfx3D._sharedCinemaRig.active && this.vfx3D._sharedCinemaRig.profile) {
+          phaseTag = this.vfx3D._sharedCinemaRig.profile.kind + ":" + this.vfx3D._sharedCinemaRig.phase;
+        }
+        _perf.recordFrame(jsMs, v3dMs, upMs, upCnt, shdMs, glOnlyMs, realGapMs, phaseTag);
+      }
     };
     this._rafId = requestAnimationFrame(animate);
   }

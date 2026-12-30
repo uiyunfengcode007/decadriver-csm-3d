@@ -1,4 +1,68 @@
 import * as THREE from "./vendor/three.module.min.js";
+import {
+  CinemaChoreographer,
+  getCinemaProfile,
+  getCinemaAccentColor,
+  getCinemaClassicRiderTex,
+  preloadCinemaClassicRiders,
+  getCinemaNeoRiderTex,
+  preloadCinemaNeoRiders,
+  prewarmCinemaCards
+} from "./vfx-cinema-3d.js?v=20261230opt16";
+
+const _IS_MOBILE_VFX3D = Boolean(typeof window !== "undefined" && window.AndroidHaptics) ||
+  /Android|iPhone|iPad|iPod|Mobile/i.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+
+let _embHaloQCanvas = null;
+let _embHaloQCtx = null;
+function _drawFastGlowPass(dstCtx, srcCanvas, dstSize, pad, drawSize, glowColor, blurPx) {
+  if (!_IS_MOBILE_VFX3D || blurPx <= 6) {
+    dstCtx.shadowColor = glowColor;
+    dstCtx.shadowBlur = blurPx;
+    dstCtx.drawImage(srcCanvas, pad, pad, drawSize, drawSize);
+    return;
+  }
+  // Nyquist-exact 1/4-res Gaussian halo (16x faster on Android Skia CPU, visually indistinguishable!)
+  const qSize = Math.max(64, Math.round(dstSize * 0.25));
+  if (!_embHaloQCanvas) {
+    _embHaloQCanvas = document.createElement("canvas");
+    _embHaloQCtx = _embHaloQCanvas.getContext("2d");
+  }
+  if (_embHaloQCanvas.width !== qSize || _embHaloQCanvas.height !== qSize) {
+    _embHaloQCanvas.width = qSize;
+    _embHaloQCanvas.height = qSize;
+  }
+  const scale = qSize / dstSize;
+  _embHaloQCtx.clearRect(0, 0, qSize, qSize);
+  _embHaloQCtx.save();
+  _embHaloQCtx.shadowColor = glowColor;
+  _embHaloQCtx.shadowBlur = Math.max(1.5, blurPx * scale);
+  _embHaloQCtx.drawImage(srcCanvas, pad * scale, pad * scale, drawSize * scale, drawSize * scale);
+  _embHaloQCtx.restore();
+  dstCtx.save();
+  dstCtx.shadowBlur = 0;
+  dstCtx.imageSmoothingEnabled = true;
+  dstCtx.drawImage(_embHaloQCanvas, 0, 0, dstSize, dstSize);
+  dstCtx.restore();
+}
+
+function _tuneDynamicCanvasTex(tex, ctx) {
+  if (tex) {
+    tex.generateMipmaps = false;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 1;
+  }
+  if (_IS_MOBILE_VFX3D && ctx) {
+    try {
+      Object.defineProperty(ctx, "shadowBlur", {
+        configurable: true,
+        get: function () { return 0; },
+        set: function () {}
+      });
+    } catch (_e) {}
+  }
+}
 
 /**
  * Show-Accurate 3D Spatial Holographic VFX Engine for CSM Decadriver & K-Touch (Classic / Neo 21)
@@ -11,6 +75,26 @@ import * as THREE from "./vendor/three.module.min.js";
 const EM_CACHE = new Map();
 const EM_ASSETS_CACHE = new Map();
 const TEX_CACHE = new Map();
+const EM_ASSETS_MAX = 14;
+const TEX_CACHE_MAX = 24;
+
+function _evictEmAssetsLru(excludeKey) {
+  if (EM_ASSETS_CACHE.size <= EM_ASSETS_MAX) return;
+  for (const [k, promise] of EM_ASSETS_CACHE.entries()) {
+    if (EM_ASSETS_CACHE.size <= EM_ASSETS_MAX) break;
+    if (k === excludeKey) continue;
+    EM_ASSETS_CACHE.delete(k);
+    const tex = EM_CACHE.get(k);
+    EM_CACHE.delete(k);
+    if (tex && typeof tex.dispose === "function") {
+      tex.dispose();
+    } else {
+      Promise.resolve(promise).then((a) => {
+        if (a && a.finalTex && typeof a.finalTex.dispose === "function") a.finalTex.dispose();
+      }).catch(() => {});
+    }
+  }
+}
 
 function isDecadeBarcodeBack(backUrl) {
   return /back_v2_0(32|33|34|35|38|40)\.jpg/i.test(String(backUrl || ""));
@@ -35,7 +119,12 @@ function easeOutBack(x) {
 
 function loadImgCached(url) {
   if (!url) return Promise.resolve(null);
-  if (TEX_CACHE.has(url)) return TEX_CACHE.get(url);
+  if (TEX_CACHE.has(url)) {
+    const existing = TEX_CACHE.get(url);
+    TEX_CACHE.delete(url);
+    TEX_CACHE.set(url, existing);
+    return existing;
+  }
   const p = new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -44,6 +133,10 @@ function loadImgCached(url) {
     img.src = url;
   });
   TEX_CACHE.set(url, p);
+  if (TEX_CACHE.size > TEX_CACHE_MAX) {
+    const oldest = TEX_CACHE.keys().next().value;
+    if (oldest !== undefined) TEX_CACHE.delete(oldest);
+  }
   return p;
 }
 
@@ -313,7 +406,12 @@ function drawEmblemSparkLayer(destCtx, destOx, alpha = 1.0) {
  */
 async function getEmblemAssets(backUrl, style = "crimson", accentHex = "#ff1452") {
   const cacheKey = `${backUrl || "default"}|${style}|${accentHex}`;
-  if (EM_ASSETS_CACHE.has(cacheKey)) return EM_ASSETS_CACHE.get(cacheKey);
+  if (EM_ASSETS_CACHE.has(cacheKey)) {
+    const existing = EM_ASSETS_CACHE.get(cacheKey);
+    EM_ASSETS_CACHE.delete(cacheKey);
+    EM_ASSETS_CACHE.set(cacheKey, existing);
+    return existing;
+  }
 
   const S = 512;
   const finalCanvas = document.createElement("canvas");
@@ -349,6 +447,7 @@ async function getEmblemAssets(backUrl, style = "crimson", accentHex = "#ff1452"
 
   const promise = (async () => {
     const img = await loadImgCached(backUrl);
+    const _tEmb0 = performance.now();
     const ctx = finalCanvas.getContext("2d");
     ctx.clearRect(0, 0, S, S);
 
@@ -493,32 +592,20 @@ async function getEmblemAssets(backUrl, style = "crimson", accentHex = "#ff1452"
 
     ctx.save();
     if (style === "gold") {
-      ctx.shadowColor = "rgba(255, 118, 0, 0.96)";
-      ctx.shadowBlur = 28;
-      ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
-      ctx.shadowColor = "rgba(170, 76, 0, 0.85)";
-      ctx.shadowBlur = 6;
-      ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
-      ctx.shadowColor = "rgba(255, 208, 42, 0.90)";
-      ctx.shadowBlur = 8;
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, "rgba(255, 118, 0, 0.96)", 28);
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, "rgba(170, 76, 0, 0.85)", 6);
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, "rgba(255, 208, 42, 0.90)", 8);
+      ctx.shadowBlur = 0;
       ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
     } else if (style === "neon_red") {
-      ctx.shadowColor = "rgba(255, 20, 72, 0.98)";
-      ctx.shadowBlur = 34;
-      ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
-      ctx.shadowColor = "rgba(255, 90, 130, 0.95)";
-      ctx.shadowBlur = 14;
-      ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, "rgba(255, 20, 72, 0.98)", 34);
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, "rgba(255, 90, 130, 0.95)", 14);
       ctx.shadowBlur = 0;
       ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
     } else {
       const rim = accentHex || "#ff0a48";
-      ctx.shadowColor = rim;
-      ctx.shadowBlur = 30;
-      ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
-      ctx.shadowColor = "#ff0840";
-      ctx.shadowBlur = 12;
-      ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, rim, 30);
+      _drawFastGlowPass(ctx, maskCanvas, S, pad, drawSize, "#ff0840", 12);
       ctx.shadowColor = "rgba(255, 255, 255, 0.95)";
       ctx.shadowBlur = 4;
       ctx.drawImage(maskCanvas, pad, pad, drawSize, drawSize);
@@ -528,11 +615,9 @@ async function getEmblemAssets(backUrl, style = "crimson", accentHex = "#ff1452"
     // 4. Build neonGrowCanvas (512x512): vivid crimson/gold growing body before turning crisp white
     const ngCtx = neonGrowCanvas.getContext("2d");
     ngCtx.save();
-    ngCtx.shadowColor = isGold ? "rgba(255, 118, 0, 0.98)" : "rgba(255, 12, 72, 0.98)";
-    ngCtx.shadowBlur = 24;
-    ngCtx.drawImage(growMaskCanvas, pad, pad, drawSize, drawSize);
-    ngCtx.shadowColor = isGold ? "rgba(255, 200, 48, 0.92)" : "rgba(255, 72, 128, 0.92)";
-    ngCtx.shadowBlur = 9;
+    _drawFastGlowPass(ngCtx, growMaskCanvas, S, pad, drawSize, isGold ? "rgba(255, 118, 0, 0.98)" : "rgba(255, 12, 72, 0.98)", 24);
+    _drawFastGlowPass(ngCtx, growMaskCanvas, S, pad, drawSize, isGold ? "rgba(255, 200, 48, 0.92)" : "rgba(255, 72, 128, 0.92)", 9);
+    ngCtx.shadowBlur = 0;
     ngCtx.drawImage(growMaskCanvas, pad, pad, drawSize, drawSize);
     ngCtx.restore();
 
@@ -581,9 +666,7 @@ async function getEmblemAssets(backUrl, style = "crimson", accentHex = "#ff1452"
 
     const skCtx = skeletonCanvas.getContext("2d");
     skCtx.save();
-    skCtx.shadowColor = isGold ? "rgba(255, 118, 0, 0.98)" : "rgba(255, 0, 68, 0.98)";
-    skCtx.shadowBlur = 18;
-    skCtx.drawImage(skMask, pad, pad, drawSize, drawSize);
+    _drawFastGlowPass(skCtx, skMask, S, pad, drawSize, isGold ? "rgba(255, 118, 0, 0.98)" : "rgba(255, 0, 68, 0.98)", 18);
     skCtx.shadowColor = isGold ? "rgba(255, 224, 96, 0.92)" : "rgba(255, 120, 160, 0.90)";
     skCtx.shadowBlur = 5;
     skCtx.drawImage(skMask, pad, pad, drawSize, drawSize);
@@ -697,10 +780,12 @@ async function getEmblemAssets(backUrl, style = "crimson", accentHex = "#ff1452"
 
     finalTex.needsUpdate = true;
     assets.ready = true;
+    if (window.__dcdPerf) window.__dcdPerf.noteTask("emblem:" + style, performance.now() - _tEmb0);
     return assets;
   })();
 
   EM_ASSETS_CACHE.set(cacheKey, promise);
+  _evictEmAssetsLru(cacheKey);
   return promise;
 }
 
@@ -735,9 +820,12 @@ function resolveCardHudMeta(card) {
   const isAllRiderFfr = prefixType === "ffr" && rawName.includes("ALL RIDER");
   const isFkaf = prefixType === "fkaf";
 
+  const isReiwa = /\b(ZERO-ONE|ZERO ONE|ZERO-TWO|ZERO TWO|VULCAN|VALKYRIE|SABER|REVI|VICE|REVICE|GEATS|GOTCHARD|GAVV)\b/i.test(`${rawName} ${cleanRider}`);
+  const riderPrefix = isReiwa ? "KAMEN RIDER" : "MASKED RIDER";
+
   let bannerText = "KAMENRIDE";
   let theme = "crimson"; // "crimson" | "gold"
-  let secondaryText = `MASKED RIDER ${cleanRider}`;
+  let secondaryText = `${riderPrefix} ${cleanRider}`;
   let climaxPrimary = cleanRider;
   let climaxSecondary = "KAMENRIDE";
 
@@ -746,7 +834,7 @@ function resolveCardHudMeta(card) {
     theme = "gold";
     // Strip leading "RIDER " / "DECADE RIDER " for clean rider subtitle
     const rName = rawName.replace(/^DECADE\s+RIDER\s+/, "").replace(/^RIDER\s+/, "").trim() || cleanRider;
-    secondaryText = `MASKED RIDER ${rName}`;
+    secondaryText = `${riderPrefix} ${rName}`;
     climaxPrimary = rName;
     climaxSecondary = "FINAL ATTACKRIDE";
   } else if (prefixType === "ffr") {
@@ -757,7 +845,7 @@ function resolveCardHudMeta(card) {
       climaxPrimary = "ALL RIDER";
       climaxSecondary = "FINAL FORMRIDE";
     } else {
-      secondaryText = `MASKED RIDER ${cleanRider}`;
+      secondaryText = `${riderPrefix} ${cleanRider}`;
       // Per user & FFR reference video: line 1 is the exact Final Form Ride card name (e.g. KUUGA GOURAM)
       climaxPrimary = rawName;
       climaxSecondary = "FINAL FORMRIDE";
@@ -783,7 +871,7 @@ function resolveCardHudMeta(card) {
   } else {
     bannerText = "KAMENRIDE";
     theme = "crimson";
-    secondaryText = `MASKED RIDER ${rawName}`;
+    secondaryText = `${riderPrefix} ${rawName}`;
     climaxPrimary = rawName;
     climaxSecondary = "KAMENRIDE";
   }
@@ -1008,10 +1096,11 @@ function renderDecadeBarcodeFlyIn(ctx, assets, flyFrac, whiteBlend, isGold) {
  * Identical visual language for both Base and Complete right-hip triggers.
  */
 class DriverHologramRig {
-  constructor(name = "driver_holo_rig") {
+  constructor(name = "driver_holo_rig", cinemaProvider = null) {
     this.group = new THREE.Group();
     this.group.name = name;
     this.group.visible = false;
+    this._cinemaProvider = cinemaProvider;
 
     this.phase = "idle"; // "idle" | "inserted" | "buildup" | "climax"
     this.phaseTime = 0;
@@ -1028,6 +1117,7 @@ class DriverHologramRig {
     this.hudCtx = this.hudCanvas.getContext("2d");
     this.hudTex = new THREE.CanvasTexture(this.hudCanvas);
     this.hudTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.hudTex, this.hudCtx);
     this.hudMat = new THREE.MeshBasicMaterial({
       map: this.hudTex,
       transparent: true,
@@ -1052,7 +1142,7 @@ class DriverHologramRig {
     this.wheelCtx = this.wheelCanvas.getContext("2d");
     this.wheelTex = new THREE.CanvasTexture(this.wheelCanvas);
     this.wheelTex.colorSpace = THREE.SRGBColorSpace;
-    this.wheelTex.anisotropy = 4;
+    _tuneDynamicCanvasTex(this.wheelTex, this.wheelCtx);
     this.wheelMat = new THREE.MeshBasicMaterial({
       map: this.wheelTex,
       transparent: true,
@@ -1067,6 +1157,31 @@ class DriverHologramRig {
     this.wheelMesh.renderOrder = 25;
     this.group.add(this.wheelMesh);
 
+    // 2B. Decade Classic Red-Silver Segmented Concentric Tech Ring (real-time lightweight vector canvas!)
+    //     - Low tier ("lite"): full video-faithful rotating & contracting/expanding Decade HUD circle!
+    //     - Medium tier ("standard"): subtle peak-only calibration reticle after geodesic fill completes!
+    this.techRingCanvas = document.createElement("canvas");
+    this.techRingCanvas.width = 512;
+    this.techRingCanvas.height = 512;
+    this.techRingCtx = this.techRingCanvas.getContext("2d");
+    this.techRingTex = new THREE.CanvasTexture(this.techRingCanvas);
+    this.techRingTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.techRingTex, this.techRingCtx);
+    this.techRingMat = new THREE.MeshBasicMaterial({
+      map: this.techRingTex,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+    this.techRingMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.38, 2.38), this.techRingMat);
+    this.techRingMesh.position.set(0, 0, 0.14);
+    this.techRingMesh.renderOrder = 27;
+    this.techRingMesh.visible = false;
+    this.group.add(this.techRingMesh);
+
     // 3. 12-o'clock Slot Barcode Scan Beam (during card insert)
     this.scanCanvas = document.createElement("canvas");
     this.scanCanvas.width = 256;
@@ -1074,6 +1189,7 @@ class DriverHologramRig {
     this.scanCtx = this.scanCanvas.getContext("2d");
     this.scanTex = new THREE.CanvasTexture(this.scanCanvas);
     this.scanTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.scanTex, this.scanCtx);
     this.scanMat = new THREE.MeshBasicMaterial({
       map: this.scanTex,
       transparent: true,
@@ -1095,6 +1211,7 @@ class DriverHologramRig {
     this.flashCtx = this.flashCanvas.getContext("2d");
     this.flashTex = new THREE.CanvasTexture(this.flashCanvas);
     this.flashTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.flashTex, this.flashCtx);
     this.flashMat = new THREE.MeshBasicMaterial({
       map: this.flashTex,
       transparent: true,
@@ -1144,6 +1261,7 @@ class DriverHologramRig {
     this.capCtx = this.capCanvas.getContext("2d");
     this.capTex = new THREE.CanvasTexture(this.capCanvas);
     this.capTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.capTex, this.capCtx);
     this.capMat = new THREE.MeshBasicMaterial({
       map: this.capTex,
       transparent: true,
@@ -1191,6 +1309,7 @@ class DriverHologramRig {
     this.attackFxCtx = this.attackFxCanvas.getContext("2d");
     this.attackFxTex = new THREE.CanvasTexture(this.attackFxCanvas);
     this.attackFxTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.attackFxTex, this.attackFxCtx);
     this.attackFxMat = new THREE.MeshBasicMaterial({
       map: this.attackFxTex,
       transparent: true,
@@ -1212,7 +1331,7 @@ class DriverHologramRig {
     this.emblemAnimCtx = this.emblemAnimCanvas.getContext("2d");
     this.emblemAnimTex = new THREE.CanvasTexture(this.emblemAnimCanvas);
     this.emblemAnimTex.colorSpace = THREE.SRGBColorSpace;
-    this.emblemAnimTex.anisotropy = 4;
+    _tuneDynamicCanvasTex(this.emblemAnimTex, this.emblemAnimCtx);
     this.emblemAnimMat = new THREE.MeshBasicMaterial({
       map: this.emblemAnimTex,
       transparent: true,
@@ -1228,6 +1347,18 @@ class DriverHologramRig {
     this.emblemAnimMesh.renderOrder = 34;
     this.emblemAnimMesh.visible = false;
     this.group.add(this.emblemAnimMesh);
+
+    // 10. High-Tier ("cinema") Rider-Specific 3D Choreographer — lazily acquired singleton ONLY when quality === "cinema"
+    this.cinemaRig = null;
+    this._cinemaCustomActive = false;
+    this._currentCard = null;
+    this._prevCard = null;
+
+    // 11. Cinema-Only Dynamic 3D Scene PointLight Spill onto the Physical GLB Decadriver Casing/Belt
+    // Strictly intensity = 0 whenever quality !== "cinema" or phase === "idle" (zero effect on lite/standard!)
+    this.cinemaLight = new THREE.PointLight(0xffffff, 0, 5.8, 1.45);
+    this.cinemaLight.position.set(0, 0.10, 0.72);
+    this.group.add(this.cinemaLight);
 
     this.emblemAssets = null;
     this._lastHudSig = "";
@@ -1270,22 +1401,44 @@ class DriverHologramRig {
     }
   }
 
-  _paintFlashTexture(mode) {
-    if (this._flashColorKey === mode) return;
-    this._flashColorKey = mode;
+  _hexToRgb(hex) {
+    const h = String(hex || "#e6005c").replace("#", "");
+    const full = h.length === 3 ? h.split("").map((c) => c + c).join("") : h.padEnd(6, "f");
+    const n = parseInt(full.slice(0, 6), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  _resolveCinemaTintHex() {
+    if (this.quality !== "cinema") return null;
+    const fromCard = this._currentCard ? getCinemaAccentColor(this._currentCard) : null;
+    return fromCard || (this.meta && this.meta.coreColor) || (this.meta && this.meta.theme === "gold" ? "#fbbf24" : "#e6005c");
+  }
+
+  _paintFlashTexture(mode, customHex = null) {
+    const key = customHex ? `${mode}:${customHex}` : mode;
+    if (this._flashColorKey === key) return;
+    this._flashColorKey = key;
     const ctx = this.flashCtx;
     const S = 512;
     const cx = S / 2;
     const cy = S / 2;
     ctx.clearRect(0, 0, S, S);
 
-    const isGreen = mode === "ffr_green";
-    const isGold = mode === "gold";
+    const isGreen = !customHex && mode === "ffr_green";
+    const isGold = !customHex && mode === "gold";
 
     // Radial soft core bloom
     const rad = ctx.createRadialGradient(cx, cy, 8, cx, cy, S * 0.48);
     rad.addColorStop(0, "rgba(255, 255, 255, 1.0)");
-    if (isGreen) {
+    if (customHex) {
+      const [r, g, b] = this._hexToRgb(customHex);
+      const mr = Math.round(r + (255 - r) * 0.52);
+      const mg = Math.round(g + (255 - g) * 0.52);
+      const mb = Math.round(b + (255 - b) * 0.52);
+      rad.addColorStop(0.22, `rgba(${mr}, ${mg}, ${mb}, 0.90)`);
+      rad.addColorStop(0.52, `rgba(${r}, ${g}, ${b}, 0.44)`);
+      rad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`);
+    } else if (isGreen) {
       rad.addColorStop(0.22, "rgba(170, 255, 195, 0.90)");
       rad.addColorStop(0.52, "rgba(34, 230, 95, 0.42)");
       rad.addColorStop(1, "rgba(0, 180, 60, 0)");
@@ -1303,10 +1456,15 @@ class DriverHologramRig {
 
     // Crisp horizontal anamorphic glint across lens & grips
     const hg = ctx.createLinearGradient(0, cy, S, cy);
+    let midGlint = isGreen ? "rgba(110,255,150,0.45)" : isGold ? "rgba(255,200,80,0.50)" : "rgba(255,110,150,0.45)";
+    if (customHex) {
+      const [r, g, b] = this._hexToRgb(customHex);
+      midGlint = `rgba(${Math.round(r + (255 - r) * 0.35)},${Math.round(g + (255 - g) * 0.35)},${Math.round(b + (255 - b) * 0.35)},0.48)`;
+    }
     hg.addColorStop(0, "rgba(255,255,255,0)");
-    hg.addColorStop(0.35, isGreen ? "rgba(110,255,150,0.45)" : isGold ? "rgba(255,200,80,0.50)" : "rgba(255,110,150,0.45)");
+    hg.addColorStop(0.35, midGlint);
     hg.addColorStop(0.5, "rgba(255,255,255,0.95)");
-    hg.addColorStop(0.65, isGreen ? "rgba(110,255,150,0.45)" : isGold ? "rgba(255,200,80,0.50)" : "rgba(255,110,150,0.45)");
+    hg.addColorStop(0.65, midGlint);
     hg.addColorStop(1, "rgba(255,255,255,0)");
     ctx.fillStyle = hg;
     ctx.fillRect(0, cy - 10, S, 20);
@@ -1314,9 +1472,9 @@ class DriverHologramRig {
     this.flashTex.needsUpdate = true;
   }
 
-  _drawHudBanner(revealFrac, showSubtitle) {
+  _drawHudBanner(revealFrac, showSubtitle, customHex = null) {
     if (!this.meta) return;
-    const sig = `${this.meta.bannerText}|${this.meta.secondaryText}|${Math.round(revealFrac * 40)}|${showSubtitle ? 1 : 0}`;
+    const sig = `${this.meta.bannerText}|${this.meta.secondaryText}|${Math.round(revealFrac * 40)}|${showSubtitle ? 1 : 0}|${customHex || ""}`;
     if (sig === this._lastHudSig) return;
     this._lastHudSig = sig;
 
@@ -1325,7 +1483,7 @@ class DriverHologramRig {
     const H = this.hudCanvas.height;
     ctx.clearRect(0, 0, W, H);
 
-    const isGold = this.meta.theme === "gold";
+    const isGold = !customHex && this.meta.theme === "gold";
     const barH = 82;
     const barY = 58;
     const fullW = 910;
@@ -1333,83 +1491,225 @@ class DriverHologramRig {
     const barX = (W - curW) / 2;
 
     ctx.save();
-    // Clip reveal horizontally from center outward (matching Video 2 d_00 -> d_01!)
+    // Clip reveal horizontally from center outward
     ctx.beginPath();
     ctx.rect(barX - 8, barY - 14, curW + 16, barH + 28);
     ctx.clip();
 
-    // Translucent glass strip fill with subtle dark backing for razor contrast on Classic white casing
+    // Sharp theatrical deep dark-glass strip (recolored dynamically to Rider accent in cinema!)
     const bgGrad = ctx.createLinearGradient(0, barY, 0, barY + barH);
-    if (isGold) {
-      bgGrad.addColorStop(0, "rgba(42, 24, 4, 0.62)");
-      bgGrad.addColorStop(0.5, "rgba(135, 78, 4, 0.56)");
-      bgGrad.addColorStop(1, "rgba(42, 24, 4, 0.62)");
+    let outerCol, innerCol, glowCol, textFill, textStroke, subGlow;
+    if (customHex) {
+      const [r, g, b] = this._hexToRgb(customHex);
+      const dr = Math.round(r * 0.16), dg = Math.round(g * 0.16), db = Math.round(b * 0.16);
+      const mr = Math.round(r * 0.50), mg = Math.round(g * 0.50), mb = Math.round(b * 0.50);
+      const lr = Math.round(r + (255 - r) * 0.58), lg = Math.round(g + (255 - g) * 0.58), lb = Math.round(b + (255 - b) * 0.58);
+      const tr = Math.round(r * 0.78), tg = Math.round(g * 0.78), tb = Math.round(b * 0.78);
+      bgGrad.addColorStop(0, `rgba(${dr}, ${dg}, ${db}, 0.84)`);
+      bgGrad.addColorStop(0.5, `rgba(${mr}, ${mg}, ${mb}, 0.72)`);
+      bgGrad.addColorStop(1, `rgba(${dr}, ${dg}, ${db}, 0.84)`);
+      outerCol = `rgb(${r}, ${g}, ${b})`;
+      innerCol = `rgba(${lr}, ${lg}, ${lb}, 0.76)`;
+      glowCol = `rgb(${r}, ${g}, ${b})`;
+      textFill = `rgb(${tr}, ${tg}, ${tb})`;
+      textStroke = `rgb(${Math.round(r + (255 - r) * 0.42)}, ${Math.round(g + (255 - g) * 0.42)}, ${Math.round(b + (255 - b) * 0.42)})`;
+      subGlow = `rgba(${r}, ${g}, ${b}, 0.78)`;
+    } else if (isGold) {
+      bgGrad.addColorStop(0, "rgba(32, 18, 2, 0.82)");
+      bgGrad.addColorStop(0.5, "rgba(116, 66, 4, 0.72)");
+      bgGrad.addColorStop(1, "rgba(32, 18, 2, 0.82)");
+      outerCol = "#ffcf38";
+      innerCol = "rgba(255, 244, 185, 0.78)";
+      glowCol = "#ff9d00";
+      textFill = "#e89d14";
+      textStroke = "#fff2a8";
+      subGlow = "rgba(255, 185, 30, 0.72)";
     } else {
-      bgGrad.addColorStop(0, "rgba(48, 4, 18, 0.64)");
-      bgGrad.addColorStop(0.5, "rgba(165, 4, 46, 0.54)");
-      bgGrad.addColorStop(1, "rgba(48, 4, 18, 0.64)");
+      bgGrad.addColorStop(0, "rgba(34, 2, 10, 0.84)");
+      bgGrad.addColorStop(0.5, "rgba(124, 4, 24, 0.72)");
+      bgGrad.addColorStop(1, "rgba(34, 2, 10, 0.84)");
+      outerCol = "#eb1438";
+      innerCol = "rgba(255, 165, 182, 0.72)";
+      glowCol = "#e6002e";
+      textFill = "#b80824";
+      textStroke = "#ff4262";
+      subGlow = "rgba(235, 30, 68, 0.72)";
     }
     ctx.fillStyle = bgGrad;
     ctx.fillRect((W - fullW) / 2, barY, fullW, barH);
 
-    // Crisp glowing top & bottom rail borders
-    const strokeCol = isGold ? "#ffe45e" : "#ff1f5e";
-    const glowCol = isGold ? "#ff9d00" : "#ff0048";
     ctx.shadowColor = glowCol;
-    ctx.shadowBlur = 14;
-    ctx.strokeStyle = strokeCol;
-    ctx.lineWidth = 4;
+    ctx.shadowBlur = 10;
+    ctx.strokeStyle = outerCol;
+    ctx.lineWidth = 3.8;
     ctx.strokeRect((W - fullW) / 2 + 2, barY + 2, fullW - 4, barH - 4);
 
-    // Inner subtle hairline highlight
+    // Crisp horizontal inner double-rail accents
     ctx.shadowBlur = 0;
-    ctx.strokeStyle = isGold ? "rgba(255, 250, 210, 0.45)" : "rgba(255, 180, 205, 0.36)";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect((W - fullW) / 2 + 8, barY + 7, fullW - 16, barH - 14);
+    ctx.fillStyle = innerCol;
+    ctx.fillRect((W - fullW) / 2 + 8, barY + 8, fullW - 16, 1.8);
+    ctx.fillRect((W - fullW) / 2 + 8, barY + barH - 9.8, fullW - 16, 1.8);
 
-    // Wide futuristic geometric sans-serif HUD label
+    // Wide futuristic geometric metallic-tube HUD typography ("KAMENRIDE")
     const txt = this.meta.bannerText;
-    const fontSize = txt.length > 20 ? 38 : txt.length > 14 ? 52 : 62;
-    ctx.font = `700 ${fontSize}px "Orbitron", "Eurostile", "Segoe UI", "Arial Narrow", sans-serif`;
+    const fontSize = txt.length > 20 ? 38 : txt.length > 14 ? 52 : 64;
+    ctx.font = `800 ${fontSize}px "Orbitron", "Eurostile", "Segoe UI", "Arial Narrow", sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.shadowColor = glowCol;
-    ctx.shadowBlur = 16;
-    ctx.fillStyle = isGold ? "#fff49c" : "#ff4478";
+    ctx.shadowBlur = 12;
+    ctx.fillStyle = textFill;
 
-    // Stretch text slightly wide for authentic Decade TV HUD proportions
     ctx.save();
     ctx.translate(W / 2, barY + barH / 2 + 2);
     const measured = ctx.measureText(txt).width;
     const targetTextW = fullW - 56;
-    const sx = measured > 10 ? Math.min(1.38, targetTextW / measured) : 1;
-    ctx.scale(sx, 0.94);
+    const sx = measured > 10 ? Math.min(1.40, targetTextW / measured) : 1;
+    ctx.scale(sx, 0.92);
     ctx.fillText(txt, 0, 0);
-    ctx.lineWidth = 1.6;
-    ctx.strokeStyle = isGold ? "rgba(255,255,235,0.82)" : "rgba(255,190,210,0.72)";
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = 2.1;
+    ctx.strokeStyle = textStroke;
     ctx.strokeText(txt, 0, 0);
     ctx.restore();
 
     ctx.restore();
 
-    // Italic white luminous subtitle ("MASKED RIDER AGITO" / "MASKED RIDER HIBIKI") beneath bar when shifted up
+    // Crisp italic white subtitle ("MASKED RIDER KUUGA" / "KAMEN RIDER ZERO-ONE") beneath bar when shifted up
     if (showSubtitle && this.meta.secondaryText) {
       ctx.save();
-      ctx.font = `italic 800 32px "Segoe UI", "Arial", sans-serif`;
+      ctx.font = `italic 800 31px "Segoe UI", "Arial", sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      // Subtle dark outline so subtitle remains sharp over white Classic bezel & green LED
       ctx.lineWidth = 6;
-      ctx.strokeStyle = "rgba(10, 6, 12, 0.78)";
-      ctx.strokeText(this.meta.secondaryText, (W - fullW) / 2 + 12, barY + barH + 10);
-      ctx.shadowColor = isGold ? "rgba(255, 185, 30, 0.92)" : "rgba(255, 90, 145, 0.92)";
-      ctx.shadowBlur = 10;
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(this.meta.secondaryText, (W - fullW) / 2 + 12, barY + barH + 10);
+      ctx.strokeStyle = "rgba(8, 4, 8, 0.86)";
+      ctx.strokeText(this.meta.secondaryText, (W - fullW) / 2 + 10, barY + barH + 9);
+      ctx.shadowColor = subGlow;
+      ctx.shadowBlur = 7;
+      ctx.fillStyle = "#f8fafc";
+      ctx.fillText(this.meta.secondaryText, (W - fullW) / 2 + 10, barY + barH + 9);
       ctx.restore();
     }
 
     this.hudTex.needsUpdate = true;
+  }
+
+  /**
+   * Real-Time Lightweight Vector Renderer for Decade's Signature Red-Silver Segmented Concentric Tech Ring
+   * (Faithful 3D vector recreation of reference HUD ring — zero video overhead, crisp at any zoom/angle!)
+   * - subtleMode = false ("lite"): full bold red-silver segmented arcs + inner dark crimson backing
+   * - subtleMode = true ("standard"): ultra-clean hairline calibration reticle behind finished white emblem
+   */
+  _drawDecadeTechRing(rotSec, isGold, subtleMode = false) {
+    const ctx = this.techRingCtx;
+    const S = this.techRingCanvas.width;
+    const cx = S / 2;
+    const cy = S / 2;
+    ctx.clearRect(0, 0, S, S);
+
+    const redMain   = isGold ? "#f59e0b" : "#dc1432";
+    const redBright = isGold ? "#fde047" : "#ff3352";
+    const redDark   = isGold ? "rgba(92, 48, 4, 0.34)" : "rgba(104, 6, 22, 0.34)";
+    const silverCol = isGold ? "#fef3c7" : "#d8dee9";
+    const silverDim = isGold ? "rgba(254, 243, 199, 0.52)" : "rgba(210, 218, 228, 0.56)";
+
+    ctx.save();
+    ctx.translate(cx, cy);
+
+    if (!subtleMode) {
+      // Subtle translucent dark crimson inner backing disc so the pure white Rider Emblem pops cleanly!
+      const bg = ctx.createRadialGradient(0, 0, S * 0.08, 0, 0, S * 0.43);
+      bg.addColorStop(0, "rgba(24, 2, 8, 0.42)");
+      bg.addColorStop(0.68, redDark);
+      bg.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(0, 0, S * 0.43, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 1. Outer segmented crimson/gold tech ring (rotates smoothly CW)
+    ctx.save();
+    ctx.rotate(rotSec * 0.65);
+    ctx.strokeStyle = redMain;
+    ctx.shadowColor = redBright;
+    ctx.shadowBlur = subtleMode ? 6 : 10;
+    ctx.lineWidth = subtleMode ? 5 : 13;
+    const rOut = S * 0.435;
+    const outArcs = [
+      [-1.35, 0.85],
+      [1.18, 2.55],
+      [2.85, 4.45]
+    ];
+    for (const [a0, a1] of outArcs) {
+      ctx.beginPath();
+      ctx.arc(0, 0, rOut, a0, a1);
+      ctx.stroke();
+    }
+    // Signature top mechanical stepped notch tab (matching video 00:00!)
+    if (!subtleMode) {
+      ctx.strokeStyle = redBright;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.arc(0, 0, rOut + 11, -2.18, -1.58);
+      ctx.stroke();
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(-1.58) * rOut, Math.sin(-1.58) * rOut);
+      ctx.lineTo(Math.cos(-1.58) * (rOut + 13), Math.sin(-1.58) * (rOut + 13));
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 2. Mid counter-rotating mechanical track ring (rotates CCW)
+    ctx.save();
+    ctx.rotate(-rotSec * 0.95);
+    ctx.strokeStyle = subtleMode ? "rgba(255, 70, 102, 0.72)" : redBright;
+    ctx.shadowBlur = 4;
+    ctx.lineWidth = subtleMode ? 2.8 : 7.5;
+    const rMid = S * 0.368;
+    const midArcs = [
+      [-0.4, 1.55],
+      [1.92, 3.65],
+      [4.05, 5.45]
+    ];
+    for (const [a0, a1] of midArcs) {
+      ctx.beginPath();
+      ctx.arc(0, 0, rMid, a0, a1);
+      ctx.stroke();
+    }
+    // Fine inner calibration hairlines
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = silverDim;
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(0, 0, S * 0.338, 0.25, 2.75);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, S * 0.338, 3.40, 5.95);
+    ctx.stroke();
+    ctx.restore();
+
+    // 3. Inner signature silver-white split arc ring (exact centerpiece detail from video 00:00 & 00:01!)
+    ctx.save();
+    ctx.rotate(rotSec * 1.15);
+    ctx.shadowBlur = subtleMode ? 3 : 6;
+    ctx.shadowColor = "rgba(255, 255, 255, 0.55)";
+    ctx.strokeStyle = silverCol;
+    ctx.lineWidth = subtleMode ? 3.5 : 15;
+    const rIn = S * 0.275;
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn, -0.78, 2.22);
+    ctx.stroke();
+    ctx.strokeStyle = subtleMode ? silverDim : "rgba(180, 188, 200, 0.58)";
+    ctx.lineWidth = subtleMode ? 2.0 : 9;
+    ctx.beginPath();
+    ctx.arc(0, 0, rIn, 2.52, 4.98);
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.restore();
+    this.techRingTex.needsUpdate = true;
   }
 
   _drawClimaxCaption() {
@@ -1504,48 +1804,16 @@ class DriverHologramRig {
     const S = this.wheelCanvas.width;
     const cx = S / 2;
     const cy = S / 2;
-    const isCinema = this.quality === "cinema";
     ctx.clearRect(0, 0, S, S);
 
-    // Non-cinema (lite / standard): remove pure circular hollow rings for FFR
-    if (isCleanGoldRing && !isCinema) {
+    // Pure circular hollow rings for FFR removed (un-migrated cinema matches lite)
+    if (isCleanGoldRing) {
       this.wheelTex.needsUpdate = true;
       return;
     }
 
     ctx.save();
     ctx.translate(cx, cy);
-
-    // Inner hollow gold bezel rings: preserved ONLY in Cinema mode (removed in lite / standard)
-    if (isCinema) {
-      const rBezel1 = S * 0.132;
-      const rBezel2 = S * 0.156;
-      ctx.strokeStyle = "rgba(255, 175, 28, 0.90)";
-      ctx.shadowColor = "#ff8800";
-      ctx.shadowBlur = 12;
-      ctx.lineWidth = isCleanGoldRing ? 8 : 5;
-      ctx.beginPath();
-      ctx.arc(0, 0, rBezel1, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.strokeStyle = "rgba(255, 130, 10, 0.72)";
-      ctx.lineWidth = isCleanGoldRing ? 12 : 4;
-      ctx.beginPath();
-      ctx.arc(0, 0, rBezel2 + (isCleanGoldRing ? 28 : 0), 0, Math.PI * 2);
-      ctx.stroke();
-
-      if (isCleanGoldRing) {
-        ctx.strokeStyle = "rgba(255, 224, 90, 0.58)";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(0, 0, S * 0.255, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-        this.wheelTex.needsUpdate = true;
-        return;
-      }
-    }
-
     ctx.shadowBlur = 0;
 
     // --- RING 1 (INNER): Crisp flat-edged radial barcode ring sweeping CLOCKWISE from 12 o'clock (-PI/2) ---
@@ -1575,28 +1843,16 @@ class DriverHologramRig {
     }
 
     // --- RING 2 (OUTER, SAME PLANE): Clean gap -> sweeps COUNTER-CLOCKWISE from 12 o'clock on close-slam! ---
-    // In lite / standard: ZERO rotation (effRot2 = 0) and NO inner guide arc stroke — pure CCW growth matching Ring 1!
+    // ZERO rotation and NO inner guide arc stroke — pure CCW growth matching Ring 1 (un-migrated cinema matches lite)!
     if (ring2SweepCCW > 0.02) {
       const r2In = S * (0.335 + ring1Expand * 0.022);
       const r2Out = S * (0.455 + ring1Expand * 0.028);
       const maxA2 = Math.min(Math.PI * 2, ring2SweepCCW);
-      const effRot2 = isCinema ? ring2RotCCW : 0;
-
-      // Subtle glowing inner guide arc kept ONLY in Cinema mode
-      if (isCinema) {
-        ctx.save();
-        ctx.strokeStyle = "rgba(255, 185, 42, 0.62)";
-        ctx.lineWidth = 3.2;
-        ctx.beginPath();
-        ctx.arc(0, 0, r2In - 4, -Math.PI / 2 - effRot2, -Math.PI / 2 - effRot2 - maxA2, true);
-        ctx.stroke();
-        ctx.restore();
-      }
 
       for (const bar of RADIAL_BARS_2) {
         if (bar.a > maxA2) continue;
         // Counter-clockwise from 12 o'clock (-PI/2 -> -PI -> -3PI/2 -> -5PI/2)
-        const worldA = -Math.PI / 2 - bar.a - effRot2;
+        const worldA = -Math.PI / 2 - bar.a;
         const halfW = bar.w * 0.5;
         const leadDist = maxA2 - bar.a;
         const leadBoost = maxA2 < Math.PI * 1.98 && leadDist < 0.28 ? 1.32 : 1.0;
@@ -1745,8 +2001,54 @@ class DriverHologramRig {
     this.attackFxTex.needsUpdate = true;
   }
 
+  _acquireCinemaRig() {
+    if (!this._cinemaProvider) return this.cinemaRig;
+    const rig = this._cinemaProvider(this);
+    this.cinemaRig = rig;
+    return rig;
+  }
+
   setQuality(q) {
     this.quality = q === "lite" || q === "cinema" ? q : "standard";
+    if (this.quality !== "cinema") {
+      if (this.cinemaRig) this.cinemaRig.clear();
+      if (this.cinemaLight) this.cinemaLight.intensity = 0;
+      this._cinemaCustomActive = false;
+    }
+  }
+
+  _syncCinemaLight(fadeOut = 1.0) {
+    if (!this.cinemaLight) return;
+    if (this.quality !== "cinema" || this.phase === "idle" || !this.meta) {
+      this.cinemaLight.intensity = 0;
+      return;
+    }
+    if (this._cinemaCustomActive && this.cinemaRig && typeof this.cinemaRig.getLightState === "function") {
+      const ls = this.cinemaRig.getLightState();
+      if (ls && ls.active && ls.intensity > 0.005) {
+        this.cinemaLight.color.set(ls.colorHex || "#e6005c");
+        this.cinemaLight.intensity = ls.intensity;
+      } else {
+        this.cinemaLight.intensity = 0;
+      }
+      return;
+    }
+    // Non-custom cinema cards (e.g. FAR/FFR/un-migrated): theatrical energy absorption + standby breathing
+    const fallbackHex = this.meta.coreColor || (this.meta.theme === "gold" ? "#fbbf24" : "#e6005c");
+    this.cinemaLight.color.set(fallbackHex);
+    if (this.phase === "inserted") {
+      const absorbPeak = Math.exp(-Math.pow((this.phaseTime - 0.26) / 0.14, 2)) * 0.72;
+      const breathe = smoothstep(0.18, 0.52, this.phaseTime) * (0.22 + 0.24 * (0.5 + 0.5 * Math.sin(this.totalTime * 6.28)));
+      this.cinemaLight.intensity = absorbPeak + breathe;
+    } else if (this.phase === "buildup") {
+      const bp = Math.min(1, this.phaseTime / Math.max(0.2, this.buildupDur));
+      this.cinemaLight.intensity = 0.48 + bp * 0.78;
+    } else if (this.phase === "climax") {
+      const burst = Math.exp(-this.phaseTime * 5.2) * 0.95;
+      this.cinemaLight.intensity = (1.15 + burst) * fadeOut;
+    } else {
+      this.cinemaLight.intensity = 0;
+    }
   }
 
   clear() {
@@ -1757,6 +2059,10 @@ class DriverHologramRig {
     this.group.visible = false;
     this.hudMat.opacity = 0;
     this.wheelMat.opacity = 0;
+    if (this.techRingMesh) {
+      this.techRingMesh.visible = false;
+      this.techRingMat.opacity = 0;
+    }
     this.scanMat.opacity = 0;
     this.flashMat.opacity = 0;
     this.emblemMat.opacity = 0;
@@ -1770,11 +2076,18 @@ class DriverHologramRig {
     this._ccwSweepFrac = 0;
     this._skelRevealFrac = 0;
     this._skelStartFrac = 0;
+    this._cinemaCustomActive = false;
+    this._currentCard = null;
+    this._prevCard = null;
+    if (this.cinemaRig) this.cinemaRig.clear();
+    if (this.cinemaLight) this.cinemaLight.intensity = 0;
     for (const r of this.ripples) r.mat.opacity = 0;
   }
 
-  onCardInsert(card) {
+  onCardInsert(card, prevCard = null) {
     this.meta = resolveCardHudMeta(card);
+    this._currentCard = card || null;
+    this._prevCard = prevCard || null;
     this.phase = "inserted";
     this.phaseTime = 0;
     this.totalTime = 0;
@@ -1795,16 +2108,21 @@ class DriverHologramRig {
     this._skelStartFrac = 0;
     for (const r of this.ripples) r.mat.opacity = 0;
 
-    // Pre-extract real Rider Emblem + skeleton + Decade barcode strips while standby plays!
-    const emblemStyle = this.meta.theme === "gold" ? "gold" : "crimson";
-    getEmblemAssets(this.meta.backThumb, emblemStyle, this.meta.coreColor).then((assets) => {
-      if (!this.meta || this.meta.backThumb !== (card && card.backThumb ? card.backThumb : "")) return;
-      this.emblemAssets = assets;
-      this.emblemMat.map = assets.finalTex;
-      this.emblemMat.needsUpdate = true;
-      this.emblemGlowMat.map = assets.finalTex;
-      this.emblemGlowMat.needsUpdate = true;
-    });
+    // Cinema custom choreography activation (strictly isolated to quality === "cinema" + lazy singleton)
+    const wantsCinema = Boolean(this.quality === "cinema" && getCinemaProfile(card));
+    const cRig = wantsCinema ? this._acquireCinemaRig() : this.cinemaRig;
+    this._cinemaCustomActive = Boolean(wantsCinema && cRig && cRig.handlesCard(card));
+    if (this._cinemaCustomActive) {
+      cRig.onCardInsert(card, prevCard);
+    } else if (this.cinemaRig) {
+      this.cinemaRig.clear();
+    }
+
+    // Pre-extract real Rider Emblem ONLY when NOT handled by CinemaChoreographer!
+    // (Saves 209~348ms main-thread freeze on every High-tier card insert!)
+    if (!this._cinemaCustomActive) {
+      this._loadStandardEmblemAssets(card);
+    }
 
     // Also pre-load card front texture for FAR 3D energy card tunnel
     if (this.meta.prefixType === "far" || this.meta.prefixType === "fkaf") {
@@ -1829,32 +2147,79 @@ class DriverHologramRig {
     this._drawClimaxCaption();
   }
 
-  onCloseBuildup(card, durationSec = 1.6) {
+  _loadStandardEmblemAssets(card) {
+    if (!this.meta) return;
+    const targetBack = (card && card.backThumb) ? card.backThumb : (this.meta.backThumb || "");
+    const emblemStyle = this.meta.theme === "gold" ? "gold" : "crimson";
+    getEmblemAssets(this.meta.backThumb, emblemStyle, this.meta.coreColor).then((assets) => {
+      if (!this.meta || this.meta.backThumb !== targetBack) return;
+      this.emblemAssets = assets;
+      this.emblemMat.map = assets.finalTex;
+      this.emblemMat.needsUpdate = true;
+      this.emblemGlowMat.map = assets.finalTex;
+      this.emblemGlowMat.needsUpdate = true;
+    });
+  }
+
+  onCloseBuildup(card, durationSec = 1.6, prevCard = null) {
     if (!this.meta || (card && this.meta.rawName !== String(card.cardName || "").toUpperCase())) {
-      this.onCardInsert(card);
+      this.onCardInsert(card, prevCard);
+    } else if (prevCard) {
+      this._prevCard = prevCard;
     }
     this.phase = "buildup";
     this.phaseTime = 0;
     this.buildupDur = Math.max(0.35, durationSec);
     this.group.visible = true;
+
+    const wantsCinema = Boolean(this.quality === "cinema" && getCinemaProfile(card));
+    const cRig = wantsCinema ? this._acquireCinemaRig() : this.cinemaRig;
+    this._cinemaCustomActive = Boolean(wantsCinema && cRig && cRig.handlesCard(card));
+    if (this._cinemaCustomActive) {
+      cRig.onCloseBuildup(card, this.buildupDur, prevCard || this._prevCard);
+    } else {
+      if (this.cinemaRig) this.cinemaRig.clear();
+      if (!this.emblemAssets) this._loadStandardEmblemAssets(card);
+    }
   }
 
-  onClimax(card) {
+  onClimax(card, prevCard = null) {
     if (!this.meta || (card && this.meta.rawName !== String(card.cardName || "").toUpperCase())) {
-      this.onCardInsert(card);
+      this.onCardInsert(card, prevCard);
+    } else if (prevCard) {
+      this._prevCard = prevCard;
     }
     this.phase = "climax";
     this.phaseTime = 0;
     this._skelStartFrac = Math.max(0, Math.min(1, this._skelRevealFrac || 0));
     const isFarOrFfr = this.meta.prefixType === "far" || this.meta.prefixType === "ffr" || this.meta.prefixType === "fkaf";
-    if (this.quality === "standard") {
+
+    const wantsCinema = Boolean(this.quality === "cinema" && getCinemaProfile(card));
+    const cRig = wantsCinema ? this._acquireCinemaRig() : this.cinemaRig;
+    this._cinemaCustomActive = Boolean(wantsCinema && cRig && cRig.handlesCard(card));
+    if (this._cinemaCustomActive) {
+      this.climaxDur = cRig.onClimax(card, prevCard || this._prevCard) || 4.3;
+    } else if (this.quality === "standard") {
+      if (!this.emblemAssets) this._loadStandardEmblemAssets(card);
       // Unhurried, proud display duration in Standard mode ("符号时长可以久一点，没必要那么快结束")
       this.climaxDur = isFarOrFfr ? 5.20 : 4.60;
     } else {
       this.climaxDur = isFarOrFfr ? 2.85 : 2.15;
+      if (this.cinemaRig) this.cinemaRig.clear();
     }
     this.group.visible = true;
     this._drawClimaxCaption();
+  }
+
+  isActive() {
+    if (this._sharedCinemaRig && this._sharedCinemaRig.active) return true;
+    if (this.baseRig && this.baseRig.phase !== "idle") return true;
+    if (this.holsterRig && this.holsterRig.phase !== "idle") return true;
+    const kt = this.ktouchRig;
+    if (kt && (kt.ktFlashAnim || kt.matrixAnim || kt.summonAnim || (kt.tapGhosts && kt.tapGhosts.length > 0))) {
+      return true;
+    }
+    return false;
   }
 
   update(dt, tSec) {
@@ -1868,50 +2233,107 @@ class DriverHologramRig {
     const isGold = this.meta.theme === "gold";
     const isAttack = pt === "attack";
 
-    // --- PHASE 1: INSERTED / STANDBY ---
+    // --- PHASE 1: INSERTED / STANDBY (Show-Accurate Energy Injection, Zero Toy Barcode Laser!) ---
     if (this.phase === "inserted") {
-      // Horizontal HUD bar wipes open smoothly from center (0..0.38s) matching Video 2!
-      const reveal = easeOutCubic(Math.min(1, this.phaseTime / 0.38));
-      this._drawHudBanner(reveal, false);
-      this.hudMesh.position.set(0, 0.0, 0.17);
-      this.hudMesh.scale.setScalar(1.0);
-      this.hudMat.opacity = Math.min(0.96, reveal * 1.15);
+      this.scanMat.opacity = 0;
+      this.emblemAnimMat.opacity = 0;
+      this.emblemAnimMesh.visible = false;
+      this.techRingMesh.visible = false;
+      this.techRingMat.opacity = 0;
 
-      // 12-o'clock card slot optical scan beam (0..0.72s)
-      if (this.phaseTime < 0.72) {
-        this._drawSlotScan(this.phaseTime / 0.72, isGold ? "gold" : "crimson");
-        this.scanMat.opacity = 0.88;
-      } else {
-        this.scanMat.opacity = 0;
+      if (this.quality === "lite") {
+        // Low tier ("lite") Part 1 — Standby (exact match to video 00:00!):
+        // Full-size red-silver segmented tech ring rotating steadily with center KAMENRIDE bar!
+        if (this.phaseTime < 0.28) {
+          const gp = this.phaseTime / 0.28;
+          this.flashMat.opacity = Math.sin(gp * Math.PI) * 0.46;
+          this.flashMesh.scale.setScalar(0.42 + gp * 0.44);
+        } else {
+          this.flashMat.opacity = 0;
+        }
+
+        const reveal = easeOutCubic(Math.min(1, this.phaseTime / 0.28));
+        this._drawHudBanner(reveal, false);
+        this.hudMesh.position.set(0, 0.0, 0.18);
+        this.hudMesh.scale.setScalar(1.0);
+        this.hudMat.opacity = Math.min(0.96, reveal * 1.15);
+
+        if (isFar) {
+          this.techRingMesh.visible = false;
+          this.techRingMat.opacity = 0;
+          const sweepFrac = Math.min(1, 0.14 + (this.phaseTime / 1.35) * 0.86);
+          this._drawBarcodeWheel(sweepFrac * Math.PI * 2.0, 0.0, 0, 0, false);
+          this.wheelMesh.scale.setScalar(0.96);
+          this.wheelMat.opacity = Math.min(0.95, this.phaseTime * 3.0);
+        } else {
+          this.wheelMat.opacity = 0;
+          this._drawDecadeTechRing(tSec * 0.95, isGold, false);
+          this.techRingMesh.visible = true;
+          this.techRingMesh.position.set(0, 0, 0.14);
+          this.techRingMesh.scale.setScalar(0.76 + 0.20 * reveal); // locks cleanly at 0.96 standby size!
+          this.techRingMat.opacity = Math.min(0.94, reveal * 1.15);
+        }
+        this._syncCinemaLight(1.0);
+        return;
       }
 
-      // FAR: Ring 1 sweeps clockwise from 12 o'clock (Ring 2 hidden until close-slam!)
-      // FFR: clean amber-gold double concentric ring kept ONLY in Cinema mode (removed in lite / standard)
+      if (this.quality === "standard") {
+        // Medium tier ("standard"): 0.36s dimensional core pulse + classic show horizontal HUD bar breathing on standby
+        if (this.phaseTime < 0.38) {
+          const gp = this.phaseTime / 0.38;
+          this.flashMat.opacity = Math.sin(gp * Math.PI) * 0.56;
+          this.flashMesh.scale.setScalar(0.38 + easeOutCubic(gp) * 0.72);
+        } else {
+          this.flashMat.opacity = 0;
+        }
+        const reveal = easeOutCubic(Math.min(1, Math.max(0, (this.phaseTime - 0.05) / 0.38)));
+        this._drawHudBanner(reveal, false);
+        this.hudMesh.position.set(0, 0.0, 0.17);
+        this.hudMesh.scale.setScalar(1.0);
+        this.hudMat.opacity = Math.min(0.96, reveal * 1.15) * (0.94 + 0.06 * Math.sin(tSec * 6.28));
+
+        if (isFar) {
+          const sweepFrac = Math.min(1, 0.14 + (this.phaseTime / 1.35) * 0.86);
+          this._drawBarcodeWheel(sweepFrac * Math.PI * 2.0, 0.0, 0, 0, false);
+          this.wheelMesh.scale.setScalar(0.96);
+          this.wheelMat.opacity = Math.min(0.95, this.phaseTime * 3.0);
+        } else {
+          this.wheelMat.opacity = 0;
+        }
+        this._syncCinemaLight(1.0);
+        return;
+      }
+
+      // High tier ("cinema"): Exact clean Standard standby layout (0.38s core pulse + sharp horizontal HUD bar),
+      // dynamically recolored to the active Rider/form's signature theme color!
+      const cinemaTint = this._resolveCinemaTintHex();
+      this._paintFlashTexture("cinema", cinemaTint);
+      if (this.phaseTime < 0.38) {
+        const gp = this.phaseTime / 0.38;
+        this.flashMat.opacity = Math.sin(gp * Math.PI) * 0.56;
+        this.flashMesh.scale.setScalar(0.38 + easeOutCubic(gp) * 0.72);
+      } else {
+        this.flashMat.opacity = 0;
+      }
+      const reveal = easeOutCubic(Math.min(1, Math.max(0, (this.phaseTime - 0.05) / 0.38)));
+      this._drawHudBanner(reveal, false, cinemaTint);
+      this.hudMesh.position.set(0, 0.0, 0.17);
+      this.hudMesh.scale.setScalar(1.0);
+      this.hudMat.opacity = Math.min(0.96, reveal * 1.15) * (0.94 + 0.06 * Math.sin(tSec * 6.28));
+
       if (isFar) {
         const sweepFrac = Math.min(1, 0.14 + (this.phaseTime / 1.35) * 0.86);
-        const sweepRad = sweepFrac * Math.PI * 2.0;
-        this._drawBarcodeWheel(sweepRad, 0.0, 0, 0, false);
+        this._drawBarcodeWheel(sweepFrac * Math.PI * 2.0, 0.0, 0, 0, false);
         this.wheelMesh.scale.setScalar(0.96);
         this.wheelMat.opacity = Math.min(0.95, this.phaseTime * 3.0);
-      } else if (isFfr && this.quality === "cinema") {
-        this._drawBarcodeWheel(Math.PI * 2, 0.0, 0, 0, true);
-        const breathe = 0.96 + 0.025 * Math.sin(tSec * 6.0);
-        this.wheelMesh.scale.setScalar(breathe);
-        this.wheelMat.opacity = Math.min(0.84, this.phaseTime * 2.8);
       } else {
         this.wheelMat.opacity = 0;
       }
 
-      this.emblemAnimMat.opacity = 0;
-      this.emblemAnimMesh.visible = false;
-
-      // Subtle core lens glint on card-in
-      if (this.phaseTime < 0.35) {
-        this.flashMat.opacity = (1 - this.phaseTime / 0.35) * 0.42;
-        this.flashMesh.scale.setScalar(0.55 + this.phaseTime * 0.8);
-      } else {
-        this.flashMat.opacity = 0;
+      if (this._cinemaCustomActive && this.cinemaRig) {
+        this.cinemaRig.update(dt, tSec);
       }
+      this._syncCinemaLight(1.0);
       return;
     }
 
@@ -1919,15 +2341,21 @@ class DriverHologramRig {
     if (this.phase === "buildup") {
       const p = Math.min(1, this.phaseTime / this.buildupDur);
       const slideP = easeOutCubic(Math.min(1, this.phaseTime / 0.34));
+      const cinemaTint = this._resolveCinemaTintHex();
 
-      // HUD bar glides smoothly upward above top bezel & green LED, revealing italic white "MASKED RIDER <NAME>"!
-      this._drawHudBanner(1.0, slideP > 0.35);
+      // HUD bar glides smoothly upward above top bezel & green LED, staying seamlessly in Rider color on cinema!
+      this._drawHudBanner(1.0, slideP > 0.35, cinemaTint);
       this.hudMesh.position.set(0, slideP * 0.82, 0.19);
       this.hudMesh.scale.setScalar(1.0 - slideP * 0.08);
       this.hudMat.opacity = 0.96;
       this.scanMat.opacity = 0;
 
-      // Instant close-slam core lens flash (crisp & fast so it never washes out the emblem!)
+      // Instant close-slam core lens flash (tinted to Rider color in cinema; classic crimson/gold/green in lite/standard!)
+      if (cinemaTint) {
+        this._paintFlashTexture("cinema", cinemaTint);
+      } else {
+        this._paintFlashTexture(isFfr ? "ffr_green" : isGold ? "gold" : "crimson");
+      }
       if (this.phaseTime < 0.34) {
         const fp = this.phaseTime / 0.34;
         const bell = Math.sin(fp * Math.PI);
@@ -1939,24 +2367,14 @@ class DriverHologramRig {
       }
 
       // FAR: Coplanar Ring 1 (full 360° inner) + Ring 2 (outer on SAME plane) sweeps COUNTER-CLOCKWISE from 12 o'clock!
-      // In lite / standard: pure CCW growth to full 360° with ZERO rotation, matching Ring 1's feel!
+      // Pure CCW growth to full 360° with ZERO rotation (un-migrated cinema matches lite)!
       if (isFar) {
         const boost = easeOutCubic(Math.min(1, this.phaseTime / 0.45));
-        if (this.quality === "cinema") {
-          const ccwSweep = easeOutCubic(Math.min(1, this.phaseTime / Math.max(0.75, this.buildupDur * 0.88))) * Math.PI * 1.75;
-          const ccwRot = this.phaseTime * 0.22;
-          this._drawBarcodeWheel(Math.PI * 2, boost * 0.65, ccwSweep, ccwRot, false);
-        } else {
-          const ccwFrac = Math.min(1, 0.08 + (this.phaseTime / Math.max(0.75, this.buildupDur * 0.88)) * 0.92);
-          this._ccwSweepFrac = ccwFrac;
-          this._drawBarcodeWheel(Math.PI * 2, boost * 0.55, ccwFrac * Math.PI * 2.0, 0, false);
-        }
+        const ccwFrac = Math.min(1, 0.08 + (this.phaseTime / Math.max(0.75, this.buildupDur * 0.88)) * 0.92);
+        this._ccwSweepFrac = ccwFrac;
+        this._drawBarcodeWheel(Math.PI * 2, boost * 0.55, ccwFrac * Math.PI * 2.0, 0, false);
         this.wheelMesh.scale.setScalar(0.96 + boost * 0.06);
         this.wheelMat.opacity = 0.95;
-      } else if (isFfr && this.quality === "cinema") {
-        this._drawBarcodeWheel(Math.PI * 2, 0.4, 0, 0, true);
-        this.wheelMesh.scale.setScalar(0.98 + p * 0.08);
-        this.wheelMat.opacity = 0.86;
       } else {
         this.wheelMat.opacity = 0;
       }
@@ -1964,7 +2382,18 @@ class DriverHologramRig {
       // Standard tier (Ref video 43407968393 rows 1-2):
       // - Non-Decade Riders: Pure neon wireframe skeleton traces organically along real lines from center!
       // - Decade Special: completely blank during buildup until vertical barcode strips fly in on climax!
-      if (this.quality === "standard" && this.emblemAssets && this.emblemAssets.ready) {
+      if (this.quality === "cinema" && this._cinemaCustomActive && this.cinemaRig) {
+        this.techRingMesh.visible = false;
+        this.techRingMat.opacity = 0;
+        this.emblemAnimMat.opacity = 0;
+        this.emblemAnimMesh.visible = false;
+        this.emblemMat.opacity = 0;
+        this.emblemGlowMat.opacity = 0;
+        this.cinemaRig.update(dt, tSec);
+      } else if (this.quality === "standard" && this.emblemAssets && this.emblemAssets.ready) {
+        // Keep Standard buildup background 100% clean negative space for delicate skeleton line-tracing!
+        this.techRingMesh.visible = false;
+        this.techRingMat.opacity = 0;
         const isDecade = this.emblemAssets.isDecadeBarcode;
         const skScale = (this.meta.isAllRiderFfr ? 1.40 : isFfr ? 1.18 : isFar ? 1.02 : 0.92);
         if (isDecade) {
@@ -1984,10 +2413,26 @@ class DriverHologramRig {
         // Keep static emblem hidden during Standard buildup so only the crisp skeleton shows!
         this.emblemMat.opacity = 0;
         this.emblemGlowMat.opacity = 0;
-      } else {
+      } else if (this.quality === "lite" && !isFar) {
+        // Low tier ("lite") Part 2A — Close-Slam Buildup (exact match to video 00:01!):
+        // Standby full ring (0.96) immediately contracts cleanly into tight briskly-spinning core ring (0.38)!
         this.emblemAnimMat.opacity = 0;
         this.emblemAnimMesh.visible = false;
-        // Subtle preview silhouette of emblem glowing inside lens just before climax (lite / cinema)
+        this.emblemMat.opacity = 0;
+        this.emblemGlowMat.opacity = 0;
+
+        this._drawDecadeTechRing(tSec * 1.65, isGold, false);
+        this.techRingMesh.visible = true;
+        this.techRingMesh.position.set(0, 0, 0.15);
+        const contractP = easeOutCubic(Math.min(1, this.phaseTime / 0.36));
+        this.techRingMesh.scale.setScalar(0.96 - contractP * 0.58); // 0.96 -> 0.38 tight spinning core!
+        this.techRingMat.opacity = 0.94;
+      } else {
+        this.techRingMesh.visible = false;
+        this.techRingMat.opacity = 0;
+        this.emblemAnimMat.opacity = 0;
+        this.emblemAnimMesh.visible = false;
+        // Subtle preview silhouette of emblem glowing inside lens just before climax (FAR / un-migrated cinema)
         const preEmb = smoothstep(0.55, 1.0, p);
         if (preEmb > 0.01) {
           this.emblemMesh.position.set(0, 0, 0.06 + preEmb * 0.06);
@@ -1995,6 +2440,7 @@ class DriverHologramRig {
           this.emblemMat.opacity = preEmb * 0.35;
         }
       }
+      this._syncCinemaLight(1.0);
       return;
     }
 
@@ -2007,15 +2453,21 @@ class DriverHologramRig {
       }
 
       const fadeOut = this.quality === "standard"
-        ? (1 - smoothstep(0.82, 1.0, p))
-        : (1 - smoothstep(0.72, 1.0, p));
+        ? (1 - smoothstep(0.84, 1.0, p))
+        : (this.quality === "cinema" && this._cinemaCustomActive)
+          ? (1 - smoothstep(0.84, 1.0, p))
+          : (1 - smoothstep(0.76, 1.0, p));
+      const exitCollapse = (this.quality === "lite" || this.quality === "standard")
+        ? smoothstep(this.quality === "standard" ? 0.84 : 0.76, 1.0, p)
+        : 0.0;
       const popP = Math.min(1, this.phaseTime / 0.34);
       const popEase = easeOutBack(popP);
 
-      // Keep top HUD bar cleanly above bezel & LED, then fade gracefully
-      this._drawHudBanner(1.0, true);
+      // Keep top HUD bar cleanly above bezel & LED (stays in Rider accent color on cinema!), then collapse on exit
+      const cinemaTint = this._resolveCinemaTintHex();
+      this._drawHudBanner(1.0, true, cinemaTint);
       this.hudMesh.position.set(0, 0.82, 0.19);
-      this.hudMesh.scale.setScalar(0.92);
+      this.hudMesh.scale.set(0.92, 0.92 * (1 - exitCollapse * 0.84), 1);
       this.hudMat.opacity = 0.94 * fadeOut;
 
       // Crisp short climax core flash burst (0..0.28s) so the golden Rider Emblem stays sharp and never washes out!
@@ -2029,16 +2481,24 @@ class DriverHologramRig {
 
       // 3D Pop-Out Rider Emblem right in front of central lens!
       const baseScale = this.meta.isAllRiderFfr ? 1.44 : isFfr ? 1.24 : isFar ? 1.06 : 0.96;
-      const embScale = (0.24 + (baseScale - 0.24) * popEase) * (1 + (1 - fadeOut) * 0.16);
+      const embScale = (0.24 + (baseScale - 0.24) * popEase) * (this.quality === "lite" ? (1 - exitCollapse * 0.56) : (1 + (1 - fadeOut) * 0.16));
       const embZ = 0.08 + easeOutCubic(popP) * 0.28 + Math.sin(tSec * 4.5) * 0.012;
       const embY = isFar ? 0.06 : 0.0;
 
       // Standard tier (Ref video 43407968393 rows 2-5):
       // - Non-Decade: True line-traced skeleton from center -> brief hold -> geodesic fill from center -> energy flare -> crisp white blink-flash -> long hold!
       // - Decade Special: Vertical barcode strips fly in from left & right -> snap together -> crisp white blink-flash -> long hold!
-      if (this.quality === "standard" && this.emblemAssets && this.emblemAssets.ready) {
+      if (this.quality === "cinema" && this._cinemaCustomActive && this.cinemaRig) {
+        this.techRingMesh.visible = false;
+        this.techRingMat.opacity = 0;
+        this.emblemAnimMat.opacity = 0;
+        this.emblemAnimMesh.visible = false;
+        this.emblemMat.opacity = 0;
+        this.emblemGlowMat.opacity = 0;
+        this.cinemaRig.update(dt, tSec);
+      } else if (this.quality === "standard" && this.emblemAssets && this.emblemAssets.ready) {
         const isDecade = this.emblemAssets.isDecadeBarcode;
-        const stdScale = baseScale * (0.96 + 0.04 * easeOutCubic(Math.min(1, this.phaseTime / 0.55))) * (1 + (1 - fadeOut) * 0.12);
+        const stdScale = baseScale * (0.96 + 0.04 * easeOutCubic(Math.min(1, this.phaseTime / 0.55))) * (1 - exitCollapse * 0.22);
         const stdZ = 0.25 + easeOutCubic(Math.min(1, this.phaseTime / 0.55)) * 0.12 + Math.sin(tSec * 4.0) * 0.010;
 
         let blinkGain = 1.0;
@@ -2118,6 +2578,19 @@ class DriverHologramRig {
         this.emblemAnimMesh.visible = true;
         this.emblemAnimMat.opacity = Math.min(1.0, blinkGain) * fadeOut;
 
+        // Standard peak-only subtle Decade calibration reticle (strictly hidden during skeleton & fill!)
+        if (!isFar && whiteBlend > 0.05) {
+          this._drawDecadeTechRing(tSec * 0.55, isGold, true);
+          this.techRingMesh.visible = true;
+          this.techRingMesh.position.set(0, embY, stdZ - 0.12);
+          const retScale = (0.76 + 0.30 * easeOutCubic(whiteBlend)) * (1 - exitCollapse * 0.45);
+          this.techRingMesh.scale.setScalar(retScale);
+          this.techRingMat.opacity = whiteBlend * (0.42 + haloBoost * 0.22) * blinkGain * fadeOut;
+        } else {
+          this.techRingMesh.visible = false;
+          this.techRingMat.opacity = 0;
+        }
+
         // Brief vivid energy flare right as the fill / barcode assembly completes!
         if (this.phaseTime >= flareStart && this.phaseTime <= flareEnd) {
           const fp = (this.phaseTime - flareStart) / Math.max(0.01, flareEnd - flareStart);
@@ -2126,11 +2599,11 @@ class DriverHologramRig {
           this.flashMesh.scale.setScalar(0.76 + fp * 0.44);
         }
 
-        // Keep static emblem hidden while animated canvas owns it; use subtle additive glow for crisp white peak!
+        // Tighter, cleaner optical glow so the final white core + crimson rim stays razor-crisp!
         this.emblemMat.opacity = 0;
         this.emblemGlowMesh.position.set(0, embY, stdZ - 0.03);
-        this.emblemGlowMesh.scale.setScalar(stdScale * (1.04 + haloBoost * 0.06));
-        this.emblemGlowMat.opacity = (whiteBlend * 0.34 + haloBoost * 0.48) * blinkGain * fadeOut;
+        this.emblemGlowMesh.scale.setScalar(stdScale * (1.03 + haloBoost * 0.05));
+        this.emblemGlowMat.opacity = (whiteBlend * 0.24 + haloBoost * 0.44) * blinkGain * fadeOut;
       } else {
         this.emblemAnimMat.opacity = 0;
         this.emblemAnimMesh.visible = false;
@@ -2139,8 +2612,21 @@ class DriverHologramRig {
         this.emblemMat.opacity = Math.min(0.98, popP * 1.45) * fadeOut;
 
         this.emblemGlowMesh.position.set(0, embY, embZ - 0.03);
-        this.emblemGlowMesh.scale.setScalar(embScale * 1.05);
-        this.emblemGlowMat.opacity = Math.min(0.32, popP * 0.42) * fadeOut;
+        this.emblemGlowMesh.scale.setScalar(embScale * 1.04);
+        this.emblemGlowMat.opacity = Math.min(0.24, popP * 0.32) * fadeOut;
+
+        // Low tier ("lite") Part 2B — Climax Expand (00:02) -> Collapse Exit (00:03)!
+        if (this.quality === "lite" && !isFar) {
+          this._drawDecadeTechRing(tSec * 0.95, isGold, false);
+          this.techRingMesh.visible = true;
+          this.techRingMesh.position.set(0, embY, 0.16);
+          const expandScale = 0.38 + easeOutBack(popP) * 0.66;
+          this.techRingMesh.scale.setScalar(expandScale * (1 - exitCollapse * 0.84));
+          this.techRingMat.opacity = 0.94 * fadeOut;
+        } else {
+          this.techRingMesh.visible = false;
+          this.techRingMat.opacity = 0;
+        }
       }
 
       // Caption overlay for FAR (below emblem) & FFR (centered across emblem!)
@@ -2154,76 +2640,25 @@ class DriverHologramRig {
       }
 
       // FAR Coplanar Two Concentric Rings: Ring 1 (inner 360°) + clean gap + Ring 2 (outer completing CCW sweep!)
+      // Un-migrated cinema matches lite: pure non-rotating CCW dual barcode ring, no legacy card tunnel, no hollow ripples, no generic attack micro-fx!
       if (isFar) {
-        if (this.quality === "cinema") {
-          const ccwSweep = Math.min(Math.PI * 2, Math.PI * 1.75 + easeOutCubic(Math.min(1, this.phaseTime / 0.45)) * Math.PI * 0.25);
-          const ccwRot = 0.32 + this.phaseTime * 0.38;
-          this._drawBarcodeWheel(Math.PI * 2, 0.85, ccwSweep, ccwRot, false);
-          this.wheelMesh.scale.setScalar(1.02 + Math.min(0.14, this.phaseTime * 0.055));
-        } else {
-          // Pure closed CCW dual barcode rings with ZERO rotation (smoothly finishes any remaining CCW arc from buildup!)
-          const startFrac = Math.max(0.08, Math.min(1, this._ccwSweepFrac || 0));
-          const ccwFrac = startFrac >= 0.995
-            ? 1.0
-            : Math.min(1, startFrac + (this.phaseTime / 0.24) * (1 - startFrac));
-          this._drawBarcodeWheel(Math.PI * 2, 0.65, ccwFrac * Math.PI * 2.0, 0, false);
-          this.wheelMesh.scale.setScalar(1.02 + Math.min(0.06, this.phaseTime * 0.03));
-        }
+        const startFrac = Math.max(0.08, Math.min(1, this._ccwSweepFrac || 0));
+        const ccwFrac = startFrac >= 0.995
+          ? 1.0
+          : Math.min(1, startFrac + (this.phaseTime / 0.24) * (1 - startFrac));
+        this._drawBarcodeWheel(Math.PI * 2, 0.65, ccwFrac * Math.PI * 2.0, 0, false);
+        this.wheelMesh.scale.setScalar(1.02 + Math.min(0.06, this.phaseTime * 0.03));
         this.wheelMat.opacity = 0.96 * fadeOut;
-
-        // 3D Floating Energy Card Queue Tunnel strictly in Cinema mode
-        if (this.quality === "cinema") {
-          this.farTunnelGroup.visible = true;
-          const tunnelFade = smoothstep(0.10, 0.30, p) * fadeOut;
-          const cardCount = 8;
-          for (let i = 0; i < this.farCards.length; i++) {
-            const fc = this.farCards[i];
-            fc.mesh.visible = i < cardCount;
-            const depthFrac = ((i / cardCount) + this.phaseTime * 0.58) % 1.0;
-            const zPos = 0.55 + depthFrac * 3.85;
-            const sc = 0.76 + depthFrac * 0.72;
-            fc.mesh.position.set(0, 0.04, zPos);
-            fc.mesh.scale.setScalar(sc);
-            const edgeA = Math.sin(depthFrac * Math.PI);
-            fc.mat.opacity = edgeA * tunnelFade * 0.20;
-            fc.lineMat.opacity = edgeA * tunnelFade * 0.68;
-          }
-        } else {
-          this.farTunnelGroup.visible = false;
-        }
-        for (const r of this.ripples) r.mat.opacity = 0;
-      } else if (isFfr && this.quality === "cinema") {
-        this._drawBarcodeWheel(Math.PI * 2, 0.85, 0, 0, true);
-        this.wheelMesh.scale.setScalar(1.06 + Math.sin(tSec * 7) * 0.025);
-        this.wheelMat.opacity = 0.88 * fadeOut;
         this.farTunnelGroup.visible = false;
         for (const r of this.ripples) r.mat.opacity = 0;
       } else {
         this.wheelMat.opacity = 0;
         this.farTunnelGroup.visible = false;
-
-        // Concentric hollow ripple rings: ONLY in Cinema mode (removed in lite & standard!)
-        if (this.quality === "cinema") {
-          const rippleColor = pt === "attack" ? new THREE.Color(this.meta.coreColor) : new THREE.Color(0xffd6e6);
-          for (let i = 0; i < this.ripples.length; i++) {
-            const rp = ((this.phaseTime * 0.82) + i * 0.33) % 1.0;
-            const rObj = this.ripples[i];
-            rObj.mat.color.copy(rippleColor);
-            rObj.mesh.scale.setScalar(0.66 + rp * 0.96);
-            rObj.mat.opacity = (1 - rp) * 0.68 * fadeOut;
-          }
-        } else {
-          for (const r of this.ripples) r.mat.opacity = 0;
-        }
+        for (const r of this.ripples) r.mat.opacity = 0;
       }
 
-      // Attack Ride move-specific 3D kinetic accent: kept ONLY in Cinema mode
-      if (isAttack && this.quality === "cinema" && this.phaseTime < 1.25) {
-        this._drawAttackMicroFx(this.phaseTime / 1.25, this.meta.rawName, this.meta.coreColor);
-        this.attackFxMat.opacity = 0.92;
-      } else {
-        this.attackFxMat.opacity = 0;
-      }
+      this.attackFxMat.opacity = 0;
+      this._syncCinemaLight(fadeOut);
     }
   }
 }
@@ -2254,6 +2689,7 @@ class KTouchHologramRig {
     this.ktFlashCtx = this.ktFlashCanvas.getContext("2d");
     this.ktFlashTex = new THREE.CanvasTexture(this.ktFlashCanvas);
     this.ktFlashTex.colorSpace = THREE.SRGBColorSpace;
+    _tuneDynamicCanvasTex(this.ktFlashTex, this.ktFlashCtx);
     this.ktFlashMat = new THREE.MeshBasicMaterial({
       map: this.ktFlashTex,
       transparent: true,
@@ -2279,13 +2715,15 @@ class KTouchHologramRig {
     this.summonAnim = null;
     this.summonEntries = [];
 
-    // Subtle vertical barcode rain backdrop right behind the summoned symbols
+    // Subtle vertical barcode rain backdrop right behind the summoned symbols (256x256 -> 4x faster per-frame upload!)
     this.rainCanvas = document.createElement("canvas");
-    this.rainCanvas.width = 512;
-    this.rainCanvas.height = 512;
+    this.rainCanvas.width = 256;
+    this.rainCanvas.height = 256;
     this.rainCtx = this.rainCanvas.getContext("2d");
     this.rainTex = new THREE.CanvasTexture(this.rainCanvas);
     this.rainTex.colorSpace = THREE.SRGBColorSpace;
+    this.rainTex.minFilter = THREE.LinearFilter;
+    this.rainTex.generateMipmaps = false;
     this.rainMat = new THREE.MeshBasicMaterial({
       map: this.rainTex,
       transparent: true,
@@ -2300,15 +2738,22 @@ class KTouchHologramRig {
     this.rainMesh.renderOrder = 32;
     this.summonGroup.add(this.rainMesh);
 
-    // Pre-generate deterministic barcode rain columns
+    // 4. Classic K-Touch High-Tier ("cinema") Tile-Tap Translucent Base-Form Ghosts (0.5s, 1.5x icon size)
+    this.tapGhostGroup = new THREE.Group();
+    this.tapGhostGroup.name = "ktouch_tap_ghosts_group";
+    this.group.add(this.tapGhostGroup);
+    this.tapGhosts = [];
+    this._tapGhostGeo = new THREE.PlaneGeometry(0.38, 0.38);
+
+    // Pre-generate deterministic barcode rain columns (256x256 space)
     this.rainBars = [];
-    for (let i = 0; i < 64; i++) {
+    for (let i = 0; i < 52; i++) {
       this.rainBars.push({
-        x: Math.random() * 512,
-        y: Math.random() * 512,
-        w: 2 + Math.random() * 5,
-        h: 20 + Math.random() * 72,
-        spd: 140 + Math.random() * 240,
+        x: Math.random() * 256,
+        y: Math.random() * 256,
+        w: 1.5 + Math.random() * 2.8,
+        h: 12 + Math.random() * 38,
+        spd: 75 + Math.random() * 125,
         kind: i % 5 === 0 ? "magenta" : i % 3 === 0 ? "white" : "black"
       });
     }
@@ -2348,8 +2793,64 @@ class KTouchHologramRig {
     this.ktFlashMesh.visible = true;
   }
 
-  triggerTileTap(_row, _col, _colorHex) {
-    // Pure icon LED glow handled directly by ktouch-3d.js (no circle/ring overlay)
+  _clearTapGhosts() {
+    for (const g of this.tapGhosts) {
+      if (g.mat) g.mat.dispose();
+      if (g.mesh) this.tapGhostGroup.remove(g.mesh);
+    }
+    this.tapGhosts = [];
+  }
+
+  triggerTileTap(row, col, _colorHex, riderId = null, era = "classic") {
+    // High-Tier ("cinema") ONLY:
+    // Spawn a 0.5s translucent finished Base Form ghost right at the clicked tile (Classic & Neo 21)!
+    if (this.quality !== "cinema" || !riderId) return;
+    if (typeof row !== "number" || typeof col !== "number") return;
+
+    // Exact tile center matching touchOverlay (0.784 x 0.570 at z = 0.2115, 4 cols x 3 rows)
+    const tx = ((col + 0.5) / 4 - 0.5) * 0.784;
+    const ty = (0.5 - (row + 0.5) / 3) * 0.570;
+    const tz = 0.265;
+
+    const mat = new THREE.MeshBasicMaterial({
+      map: null,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false
+    });
+    const mesh = new THREE.Mesh(this._tapGhostGeo, mat);
+    mesh.position.set(tx, ty, tz);
+    mesh.visible = false;
+    mesh.renderOrder = 42;
+    this.tapGhostGroup.add(mesh);
+
+    const ghost = {
+      mesh,
+      mat,
+      t: 0,
+      waitT: 0,
+      dur: 0.50,
+      baseX: tx,
+      baseY: ty,
+      baseZ: tz,
+      ready: false,
+      disposed: false
+    };
+    this.tapGhosts.push(ghost);
+
+    const texPromise = era === "neo"
+      ? getCinemaNeoRiderTex(riderId, "base")
+      : getCinemaClassicRiderTex(riderId, "base");
+    texPromise.then((tex) => {
+      if (ghost.disposed || !tex) return;
+      mat.map = tex;
+      mat.needsUpdate = true;
+      mesh.visible = true;
+      ghost.ready = true;
+    }).catch(() => {});
   }
 
   setStandbyBeacon(_active, _era = "classic") {
@@ -2372,6 +2873,32 @@ class KTouchHologramRig {
     this.matrixMeshes = [];
 
     const isNeo = era === "neo";
+    const useCinemaClassicBase = !isNeo && this.quality === "cinema";
+    const useCinemaNeoBase = isNeo && this.quality === "cinema";
+    const CLASSIC_MATRIX_RIDER_MAP = {
+      "0,0": "kuuga",
+      "0,1": "blade",
+      "0,2": "faiz",
+      "1,0": "agito",
+      "1,1": "kabuto",
+      "1,2": "hibiki",
+      "2,0": "ryuki",
+      "2,1": "kiva",
+      "2,2": "den_o"
+    };
+    const NEO_MATRIX_RIDER_MAP = {
+      "0,0": "w",
+      "0,1": "gaim",
+      "0,2": "wizard",
+      "1,0": "ooo",
+      "1,1": "ghost",
+      "1,2": "drive",
+      "1,3": "zio",
+      "2,0": "fourze",
+      "2,1": "build",
+      "2,2": "ex_aid",
+      "2,3": "zero_two"
+    };
     const MATRIX_BACK_MAP = isNeo
       ? {
           "0,0": "assets/backs/back_v2_026.jpg", // W
@@ -2417,24 +2944,43 @@ class KTouchHologramRig {
     // Tighter viewport-safe layout for Neo 21 (4x3) so all 11 crests stay crisp inside the frame without clipping/sidebar overlap
     const spacingX = isNeo ? 0.66 : 1.08;
     const spacingY = isNeo ? 0.60 : 0.92;
-    const tileSize = isNeo ? 0.56 : 0.84;
+    const tileSize = useCinemaClassicBase ? 0.98 : (isNeo ? 0.56 : 0.84);
     const tilePlaneGeo = new THREE.PlaneGeometry(tileSize, tileSize);
 
     for (let i = 0; i < cells.length; i++) {
       const { r, c } = cells[i];
-      const backUrl = MATRIX_BACK_MAP[`${r},${c}`] || null;
-      const tex = backUrl ? null : this._buildNeonCrestTileTex(ktouchFrontCanvas, crop, r, c, isNeo);
+      const cellKey = `${r},${c}`;
+      const backUrl = MATRIX_BACK_MAP[cellKey] || null;
+      const riderId = isNeo ? (NEO_MATRIX_RIDER_MAP[cellKey] || null) : (CLASSIC_MATRIX_RIDER_MAP[cellKey] || null);
+      const useCinemaTile = Boolean((useCinemaClassicBase || useCinemaNeoBase) && riderId);
+      const tex = useCinemaTile || backUrl
+        ? null
+        : this._buildNeonCrestTileTex(ktouchFrontCanvas, crop, r, c, isNeo);
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
         opacity: 0,
         depthWrite: false,
-        // NormalBlending on Neo 21 prevents additive whiteout/ghosting over the bright pink-chrome 21 faceplate!
-        blending: isNeo ? THREE.NormalBlending : THREE.AdditiveBlending,
+        // NormalBlending on Neo 21 & Classic Cinema Base preserves rich authentic colors without additive whiteout!
+        blending: (isNeo || useCinemaClassicBase) ? THREE.NormalBlending : THREE.AdditiveBlending,
         side: THREE.DoubleSide,
         toneMapped: false
       });
-      if (backUrl) {
+      const mesh = new THREE.Mesh(tilePlaneGeo, mat);
+      if (useCinemaTile) {
+        // Stagger per-tile generation slightly (matches pop-in delay) so 9~11 Riders never block 1 frame!
+        const tileIdx = i;
+        setTimeout(() => {
+          if (!this.matrixMeshes.includes(mesh)) return;
+          const pTex = isNeo ? getCinemaNeoRiderTex(riderId, "base") : getCinemaClassicRiderTex(riderId, "base");
+          pTex.then((cinemaTex) => {
+            if (cinemaTex && mat && this.matrixMeshes.includes(mesh)) {
+              mat.map = cinemaTex;
+              mat.needsUpdate = true;
+            }
+          }).catch(() => {});
+        }, tileIdx * 24);
+      } else if (backUrl) {
         getEmblemAssets(backUrl, "neon_red", isNeo ? "#ff1888" : "#ff1a48").then((assets) => {
           mesh.userData.emblemAssets = assets;
           if (mat) {
@@ -2443,12 +2989,11 @@ class KTouchHologramRig {
           }
         });
       }
-      const mesh = new THREE.Mesh(tilePlaneGeo, mat);
       const gx = (c - (cols - 1) * 0.5) * spacingX;
       const gy = (1 - r) * spacingY;
       mesh.userData.targetPos = new THREE.Vector3(gx, gy, 0.36 + (r === 1 ? 0.08 : 0.0));
       mesh.userData.delay = i * 0.045;
-      mesh.userData.ownsMap = !backUrl;
+      mesh.userData.ownsMap = !useCinemaTile && !backUrl;
       mesh.position.set(gx * 0.22, gy * 0.22, 0.22);
       mesh.renderOrder = 38;
       this.matrixGroup.add(mesh);
@@ -2640,7 +3185,8 @@ class KTouchHologramRig {
     durationSec = 4.6,
     ktouchFrontCanvas = null,
     crop = null,
-    getElapsed = null
+    getElapsed = null,
+    era = "classic"
   } = {}) {
     this._clearSummonEntries();
     this.triggerKtFlash("emerald", 0.95);
@@ -2649,6 +3195,7 @@ class KTouchHologramRig {
     const N = list.length;
     if (N === 0) return;
 
+    const useCinemaFinal = (this.quality === "cinema") && (era === "classic" || era === "neo");
     const COLS = 3;
     const totalRows = Math.ceil(N / COLS);
 
@@ -2674,7 +3221,7 @@ class KTouchHologramRig {
       spacingY = 0.84;
     }
 
-    const crestGeo = new THREE.PlaneGeometry(0.92, 0.92);
+    const crestGeo = new THREE.PlaneGeometry(useCinemaFinal ? 1.08 : 0.92, useCinemaFinal ? 1.08 : 0.92);
     const labelGeo = new THREE.PlaneGeometry(1.12, 0.245);
 
     for (let i = 0; i < N; i++) {
@@ -2692,7 +3239,7 @@ class KTouchHologramRig {
       root.visible = false;
 
       const useCardBack = Boolean(spec.backThumb);
-      const symTex = useCardBack
+      const symTex = (useCinemaFinal || useCardBack)
         ? null
         : this._buildSummonSymbolTex(
             ktouchFrontCanvas,
@@ -2714,7 +3261,17 @@ class KTouchHologramRig {
       let animCtx = null;
       let animTex = null;
       const entryRef = { emblemAssets: null, animDone: false };
-      if (useCardBack) {
+      if (useCinemaFinal && spec.id) {
+        const pTex = era === "neo"
+          ? getCinemaNeoRiderTex(spec.id, "final")
+          : getCinemaClassicRiderTex(spec.id, "final");
+        pTex.then((cinemaTex) => {
+          if (cinemaTex && crestMat) {
+            crestMat.map = cinemaTex;
+            crestMat.needsUpdate = true;
+          }
+        });
+      } else if (useCardBack) {
         if (this.quality === "standard") {
           animCanvas = document.createElement("canvas");
           animCanvas.width = EMB_ANIM_W;
@@ -2733,7 +3290,7 @@ class KTouchHologramRig {
         });
       }
       const crestMesh = new THREE.Mesh(
-        useCardBack && this.quality === "standard"
+        (!useCinemaFinal && useCardBack && this.quality === "standard")
           ? new THREE.PlaneGeometry(0.92 * (EMB_ANIM_W / 512), 0.92)
           : crestGeo,
         crestMat
@@ -2760,7 +3317,7 @@ class KTouchHologramRig {
         root,
         crestMesh,
         crestMat,
-        ownsCrestMap: !useCardBack,
+        ownsCrestMap: !useCinemaFinal && !useCardBack,
         animCanvas,
         animCtx,
         animTex,
@@ -2841,9 +3398,53 @@ class KTouchHologramRig {
     this.summonAnim = null;
     this.summonGroup.visible = false;
     this._clearSummonEntries();
+    this._clearTapGhosts();
+  }
+
+  isActive() {
+    if (this._sharedCinemaRig && this._sharedCinemaRig.active) return true;
+    if (this.baseRig && this.baseRig.phase !== "idle") return true;
+    if (this.holsterRig && this.holsterRig.phase !== "idle") return true;
+    const kt = this.ktouchRig;
+    if (kt && (kt.ktFlashAnim || kt.matrixAnim || kt.summonAnim || (kt.tapGhosts && kt.tapGhosts.length > 0))) {
+      return true;
+    }
+    return false;
   }
 
   update(dt, tSec) {
+    // 0. Classic K-Touch High-Tier Tile-Tap 0.5s Translucent Base-Form Ghosts
+    for (let i = this.tapGhosts.length - 1; i >= 0; i--) {
+      const g = this.tapGhosts[i];
+      if (!g.ready || !g.mat.map) {
+        g.mesh.visible = false;
+        g.waitT += dt;
+        if (g.waitT > 3.0) {
+          g.disposed = true;
+          if (g.mat) g.mat.dispose();
+          if (g.mesh) this.tapGhostGroup.remove(g.mesh);
+          this.tapGhosts.splice(i, 1);
+        }
+        continue;
+      }
+      g.t += dt;
+      const p = g.t / g.dur;
+      if (p >= 1) {
+        g.disposed = true;
+        if (g.mat) g.mat.dispose();
+        if (g.mesh) this.tapGhostGroup.remove(g.mesh);
+        this.tapGhosts.splice(i, 1);
+        continue;
+      }
+      g.mesh.visible = true;
+      const fadeIn = p < 0.14 ? easeOutCubic(p / 0.14) : 1.0;
+      const fadeOut = p > 0.62 ? (1 - smoothstep(0.62, 1.0, p)) : 1.0;
+      g.mat.opacity = 0.62 * fadeIn * fadeOut;
+      const sc = 0.90 + 0.10 * easeOutCubic(Math.min(1, p / 0.22));
+      g.mesh.scale.setScalar(sc);
+      g.mesh.position.set(g.baseX, g.baseY, g.baseZ + p * 0.032);
+    }
+
     // 1. K-Touch emerald / pink energy flash
     if (this.ktFlashAnim) {
       this.ktFlashAnim.t += dt;
@@ -2879,7 +3480,9 @@ class KTouchHologramRig {
           );
           const sc = (0.35 + 0.65 * pop) * (1 + Math.sin(tSec * 7.5 + m.userData.delay * 12) * 0.04);
           m.scale.setScalar(sc);
-          m.material.opacity = Math.min(0.94, localT * 3.8) * globalFade;
+          const hasTex = Boolean(m.material && m.material.map);
+          m.visible = hasTex;
+          m.material.opacity = hasTex ? Math.min(0.94, localT * 3.8) * globalFade : 0;
         }
       }
     }
@@ -2955,7 +3558,9 @@ class KTouchHologramRig {
             }
           }
 
-          item.crestMat.opacity = Math.min(0.98, popP * 1.45) * blinkGain * fadeOut;
+          const hasCrestTex = Boolean(item.crestMat && item.crestMat.map);
+          item.crestMesh.visible = hasCrestTex;
+          item.crestMat.opacity = hasCrestTex ? Math.min(0.98, popP * 1.45) * blinkGain * fadeOut : 0;
           item.labelMat.opacity = smoothstep(0.10, 0.36, popP) * fadeOut;
         }
       }
@@ -2967,12 +3572,37 @@ class KTouchHologramRig {
  * Top-level 3D Spatial VFX Manager attached to Decadriver3D scene
  */
 export class DecadeVFX3D {
-  constructor({ scene, rootGroup, baseBeltGroup, completeController }) {
+  constructor({ scene, rootGroup, baseBeltGroup, completeController, onCinemaCreated = null }) {
     this.scene = scene;
     this.rootGroup = rootGroup;
     this.baseBeltGroup = baseBeltGroup;
     this.completeController = completeController;
+    this.onCinemaCreated = onCinemaCreated;
     this.quality = "standard";
+    this._sharedCinemaRig = null;
+    this._cinemaOwnerRig = null;
+    this._customEmblemTimers = [];
+
+    const acquireSharedCinema = (ownerRig) => {
+      if (!this._sharedCinemaRig) {
+        this._sharedCinemaRig = new CinemaChoreographer();
+        if (typeof this.onCinemaCreated === "function") {
+          this.onCinemaCreated(this._sharedCinemaRig);
+        }
+      }
+      if (this._cinemaOwnerRig !== ownerRig) {
+        if (this._cinemaOwnerRig) {
+          this._cinemaOwnerRig.cinemaRig = null;
+          this._cinemaOwnerRig._cinemaCustomActive = false;
+        }
+        if (this._sharedCinemaRig.group.parent) {
+          this._sharedCinemaRig.group.parent.remove(this._sharedCinemaRig.group);
+        }
+        ownerRig.group.add(this._sharedCinemaRig.group);
+        this._cinemaOwnerRig = ownerRig;
+      }
+      return this._sharedCinemaRig;
+    };
 
     // 1. Center Base Decadriver Hologram Anchor (rides baseBeltGroup kinetic kick, stays horizontally upright!)
     this.baseAnchor = new THREE.Group();
@@ -2980,7 +3610,7 @@ export class DecadeVFX3D {
     this.baseAnchor.position.set(0, 0, 0.30);
     this.baseBeltGroup.add(this.baseAnchor);
 
-    this.baseRig = new DriverHologramRig("base_driver_holo");
+    this.baseRig = new DriverHologramRig("base_driver_holo", acquireSharedCinema);
     this.baseAnchor.add(this.baseRig.group);
 
     // 2. Right-Hip Holstered Driver Hologram Anchor (dynamically tracks driver_core_holstered world matrix!)
@@ -2988,7 +3618,7 @@ export class DecadeVFX3D {
     this.holsterAnchor.name = "vfx_holster_driver_anchor";
     this.scene.add(this.holsterAnchor);
 
-    this.holsterRig = new DriverHologramRig("holster_driver_holo");
+    this.holsterRig = new DriverHologramRig("holster_driver_holo", acquireSharedCinema);
     // Local offset +0.23 along holstered core's front +Z normal, scaled 0.88 for right-hip proportion
     this.holsterRig.group.position.set(0, 0, 0.23);
     this.holsterRig.group.scale.setScalar(0.90);
@@ -3012,30 +3642,76 @@ export class DecadeVFX3D {
     this.baseRig.setQuality(this.quality);
     this.holsterRig.setQuality(this.quality);
     this.ktouchRig.quality = this.quality;
+    if (this.quality !== "cinema") {
+      this.ktouchRig._clearTapGhosts();
+      if (this._sharedCinemaRig) {
+        this._sharedCinemaRig.clear();
+        if (this._sharedCinemaRig.releaseHeavyResources) {
+          this._sharedCinemaRig.releaseHeavyResources(null);
+        }
+      }
+    }
+  }
+
+  prewarmCustomDeck(cards = []) {
+    for (let i = 0; i < this._customEmblemTimers.length; i++) {
+      clearTimeout(this._customEmblemTimers[i]);
+    }
+    this._customEmblemTimers = [];
+    if (!Array.isArray(cards) || cards.length === 0) {
+      prewarmCinemaCards([]);
+      return;
+    }
+    if (this.quality === "cinema") {
+      prewarmCinemaCards(cards);
+      return;
+    }
+    // In lite/standard mode, gently pre-warm only the custom deck's card-back emblems (up to 6 cards)
+    const cap = Math.min(cards.length, 6);
+    for (let i = 0; i < cap; i++) {
+      const card = cards[i];
+      if (!card || !card.backThumb) continue;
+      const tid = setTimeout(() => {
+        const meta = resolveCardHudMeta(card);
+        const style = meta.theme === "gold" ? "gold" : "crimson";
+        getEmblemAssets(card.backThumb, style, card.coreColor || "#ff1452").catch(() => {});
+      }, 220 + i * 200);
+      this._customEmblemTimers.push(tid);
+    }
   }
 
   _getRigForTarget(target) {
     return target === "holster" ? this.holsterRig : this.baseRig;
   }
 
-  triggerCardInsert(card, target = "base") {
-    this._getRigForTarget(target).onCardInsert(card);
+  triggerCardInsert(card, target = "base", prevCard = null) {
+    this._getRigForTarget(target).onCardInsert(card, prevCard);
   }
 
-  triggerBuildup(card, durationSec = 1.6, target = "base") {
-    this._getRigForTarget(target).onCloseBuildup(card, durationSec);
+  triggerBuildup(card, durationSec = 1.6, target = "base", prevCard = null) {
+    this._getRigForTarget(target).onCloseBuildup(card, durationSec, prevCard);
   }
 
-  triggerClimax(card, target = "base") {
-    this._getRigForTarget(target).onClimax(card);
+  triggerClimax(card, target = "base", prevCard = null) {
+    this._getRigForTarget(target).onClimax(card, prevCard);
+  }
+
+  getCinemaMetaForCard(card) {
+    if (this.quality !== "cinema" || !card) return null;
+    const handles = Boolean(getCinemaProfile(card));
+    if (!handles) return null;
+    return {
+      isCustom: true,
+      accentColor: getCinemaAccentColor(card)
+    };
   }
 
   triggerKTouchInsert() {
     this.ktouchRig.triggerKtFlash("pink", 0.45);
   }
 
-  triggerKTouchTileTap(row, col, colorHex) {
-    this.ktouchRig.triggerTileTap(row, col, colorHex);
+  triggerKTouchTileTap(row, col, colorHex, riderId = null, era = "classic") {
+    this.ktouchRig.triggerTileTap(row, col, colorHex, riderId, era);
   }
 
   setKTouchStandbyBeacon(active, era = "classic") {
@@ -3076,7 +3752,8 @@ export class DecadeVFX3D {
       durationSec: payload.durationSec || 4.6,
       ktouchFrontCanvas: rig ? rig.cardFrontCanvas : null,
       crop: rig ? rig.cfg.crop : null,
-      getElapsed: payload.getElapsed || null
+      getElapsed: payload.getElapsed || null,
+      era
     });
   }
 
@@ -3088,6 +3765,17 @@ export class DecadeVFX3D {
 
   clearDriver(target = "base") {
     this._getRigForTarget(target).clear();
+  }
+
+  isActive() {
+    if (this._sharedCinemaRig && this._sharedCinemaRig.active) return true;
+    if (this.baseRig && this.baseRig.phase !== "idle") return true;
+    if (this.holsterRig && this.holsterRig.phase !== "idle") return true;
+    const kt = this.ktouchRig;
+    if (kt && (kt.ktFlashAnim || kt.matrixAnim || kt.summonAnim || (kt.tapGhosts && kt.tapGhosts.length > 0))) {
+      return true;
+    }
+    return false;
   }
 
   update(dt, tSec) {

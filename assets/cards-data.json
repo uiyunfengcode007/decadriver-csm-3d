@@ -1534,5 +1534,42 @@
     "sfxDur": 4.25,
     "sfxClimax": 2.82,
     "sfxCloseAt": 0
+  },
+  {
+    "index": 129,
+    "rider": "平成 20 - ZI-O 时王",
+    "card": "GRAND ZI-O",
+    "thumb": "assets/thumbs/129_GRAND_ZI-O.jpg",
+    "full": "assets/thumbs/129_GRAND_ZI-O.jpg",
+    "backThumb": "assets/backs/back_v2_129.jpg",
+    "sfx": "assets/sfx/card_129.ogg",
+    "sfxPart2": "assets/sfx/card_129_part2.ogg",
+    "sfxDur": 62.4,
+    "sfxClimax": 3.6,
+    "sfxCloseAt": 0
+  },
+  {
+    "index": 130,
+    "rider": "令和 01 - ZERO-ONE 零一",
+    "card": "ZERO-ONE",
+    "thumb": "assets/thumbs/130_ZERO-ONE.jpg",
+    "full": "assets/thumbs/130_ZERO-ONE.jpg",
+    "backThumb": "assets/backs/back_v2_130.jpg",
+    "sfx": "assets/sfx/card_130.mp3",
+    "sfxDur": 8.6,
+    "sfxClimax": 1.8,
+    "sfxCloseAt": 0
+  },
+  {
+    "index": 131,
+    "rider": "令和 01 - ZERO-ONE 零一",
+    "card": "ZERO-TWO",
+    "thumb": "assets/thumbs/131_ZERO-TWO.jpg",
+    "full": "assets/thumbs/131_ZERO-TWO.jpg",
+    "backThumb": "assets/backs/back_v2_131.jpg",
+    "sfx": "assets/sfx/card_131.mp3",
+    "sfxDur": 17.8,
+    "sfxClimax": 3.4,
+    "sfxCloseAt": 0
   }
 ]

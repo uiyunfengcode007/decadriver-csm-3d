@@ -20,7 +20,8 @@ const RIDER_ACCENTS = {
   "17": "#fdba74", // Ghost
   "18": "#a3e635", // Ex-Aid
   "19": "#3b82f6", // Build
-  "20": "#e6005c"  // Zi-O
+  "20": "#e6005c", // Zi-O
+  "21": "#bef264"  // Zero-One
 };
 
 const RIDER_QUOTES = {
@@ -43,7 +44,8 @@ const RIDER_QUOTES = {
   "17": "“燃烧生命吧！”",
   "18": "“没有我不能通关的游戏！”",
   "19": "“胜利的法则已经决定了！”",
-  "20": "“感觉莫名其妙就能行得通！”"
+  "20": "“感觉莫名其妙就能行得通！”",
+  "21": "“能阻止你的人只有一个，那就是我！”"
 };
 
 function classifyCard(raw) {
@@ -60,6 +62,11 @@ function classifyCard(raw) {
     category = "showa";
     coreColor = "#ef4444";
     quote = "“昭和骑士的传奇力量！”";
+  } else if (rider.startsWith("令和")) {
+    category = "reiwa";
+    eraNum = "21";
+    coreColor = RIDER_ACCENTS["21"] || "#bef264";
+    quote = RIDER_QUOTES["21"] || quote;
   } else {
     const match = rider.match(/平成\s*(\d+)/);
     if (match) {
@@ -149,11 +156,14 @@ function classifyCard(raw) {
              upper.includes("SURVIVE") || upper.includes("MUTEKI") || upper.includes("GENIUS") ||
              upper.includes("KIWAMI") || upper.includes("INFINITY") || upper.includes("PUTOTYRA") ||
              upper.includes("COSMIC") || upper.includes("MUGEN") || upper === "DRIVE TYPE" ||
-             upper === "W X") {
+             upper === "W X" || upper.includes("GRAND ZI-O") || upper.includes("ZERO-TWO")) {
     typeLabel = "FINAL / COMPLETE";
   }
 
-  const shortRider = rider.replace(/^平成\s*\d+\s*-\s*/, "").replace(/^昭和\s*\d+\s*-\s*/, "");
+  const shortRider = rider
+    .replace(/^平成\s*\d+\s*-\s*/, "")
+    .replace(/^昭和\s*\d+\s*-\s*/, "")
+    .replace(/^令和\s*\d+\s*-\s*/, "");
 
   return {
     id: `card-${raw.index}`,
@@ -170,7 +180,7 @@ function classifyCard(raw) {
     cueIndex,
     sfx: raw.sfx || null,
     sfxDur: raw.sfxDur || 0,
-    sfxCloseAt: raw.sfxCloseAt ?? 0,
+    sfxCloseAt: (raw.sfxCloseAt !== undefined && raw.sfxCloseAt !== null) ? raw.sfxCloseAt : 0,
     sfxClimax: raw.sfxClimax || 0,
     thumb: raw.thumb,
     backThumb: raw.backThumb || "",
@@ -179,7 +189,7 @@ function classifyCard(raw) {
 }
 
 async function loadRealCardCatalog() {
-  const res = await fetch("assets/cards-data.json?v=20261217a");
+  const res = await fetch("assets/cards-data.json?v=20261226c37");
   const list = await res.json();
   return list.map(classifyCard);
 }

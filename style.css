@@ -40,7 +40,10 @@ body {
 
 #vfx-canvas {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   pointer-events: none;
@@ -49,7 +52,10 @@ body {
 
 .henshin-flash {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   pointer-events: none;
   z-index: 50;
   opacity: 0;
@@ -64,15 +70,22 @@ body {
 /* Full-Viewport 3D Arena */
 .driver-arena {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
 }
 
 .stage-camera {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   z-index: 2;
@@ -104,7 +117,10 @@ body {
 
 .driver-3d-stage {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   cursor: grab;
@@ -124,7 +140,9 @@ body {
 .hud-top-left {
   position: fixed;
   top: 14px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
   left: 16px;
+  left: calc(16px + env(safe-area-inset-left, 0px));
   z-index: 20;
   display: flex;
   flex-direction: column;
@@ -322,6 +340,7 @@ body {
 .form-status-bar {
   position: fixed;
   top: 14px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;
@@ -335,6 +354,7 @@ body {
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  max-width: 460px;
   max-width: min(460px, calc(100vw - 480px));
   transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
@@ -455,8 +475,18 @@ body {
 .hud-top-right {
   position: fixed;
   top: 14px;
+  top: calc(14px + env(safe-area-inset-top, 0px));
   right: 16px;
+  right: calc(16px + env(safe-area-inset-right, 0px));
   z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.hud-top-right-row {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -467,6 +497,63 @@ body {
   -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+}
+
+.fps-btn.is-60 {
+  border-color: rgba(0, 240, 200, 0.52);
+  background: rgba(0, 240, 200, 0.14);
+}
+.fps-btn.is-60 .sys-value {
+  color: var(--cyan);
+}
+
+.hide-ui-icon {
+  color: var(--cyan);
+  font-size: 0.84rem;
+}
+
+.restore-ui-btn {
+  position: fixed;
+  top: 12px;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  right: 14px;
+  right: calc(14px + env(safe-area-inset-right, 0px));
+  z-index: 35;
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 12, 22, 0.42);
+  color: rgba(248, 250, 252, 0.78);
+  font-family: inherit;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  opacity: 0.34;
+  transition: opacity 0.2s ease, background 0.2s ease, border-color 0.2s ease;
+}
+.restore-ui-btn:hover,
+.restore-ui-btn:active {
+  opacity: 0.92;
+  background: rgba(12, 16, 28, 0.88);
+  border-color: rgba(0, 240, 200, 0.55);
+  color: #fff;
+}
+
+/* Pure Immersion Mode: hide all HUD chrome; keep only Ride Booker card selection & 3D belt/clasp interaction */
+body.ui-hidden-mode .hud-top-left,
+body.ui-hidden-mode .hud-top-right,
+body.ui-hidden-mode .form-status-bar,
+body.ui-hidden-mode .announce-banner,
+body.ui-hidden-mode .stage-hover-pill,
+body.ui-hidden-mode .card-picker-overlay {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 .sys-btn {
@@ -625,6 +712,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.13);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
   transition: transform 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+  max-width: 520px;
   max-width: min(520px, calc(100vw - 460px));
 }
 
@@ -663,6 +751,7 @@ body {
   border-radius: 999px;
   background: rgba(10, 13, 22, 0.86);
   backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid rgba(0, 240, 200, 0.44);
   color: #f8fafc;
   font-size: 0.78rem;
@@ -706,7 +795,10 @@ body {
 
 .emerged-card-glow {
   position: absolute;
-  inset: -12px;
+  top: -12px;
+  right: -12px;
+  bottom: -12px;
+  left: -12px;
   border-radius: 18px;
   background: radial-gradient(circle, rgba(230, 0, 92, 0.48), rgba(0, 240, 200, 0.2) 55%, transparent 75%);
   filter: blur(10px);
@@ -746,7 +838,10 @@ body {
 
 .emerged-card-sheen {
   position: absolute;
-  inset: -40%;
+  top: -40%;
+  right: -40%;
+  bottom: -40%;
+  left: -40%;
   background: linear-gradient(120deg, transparent 36%, rgba(255, 255, 255, 0.55) 50%, transparent 64%);
   animation: emergedSheenSweep 2.4s ease-in-out infinite;
   pointer-events: none;
@@ -775,7 +870,10 @@ body {
    ========================================================= */
 .split-panels-layer {
   position: fixed;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 38;
   pointer-events: none;
 }
@@ -798,8 +896,11 @@ body {
 
 .split-side-panel.side-left {
   left: 16px;
+  left: calc(16px + env(safe-area-inset-left, 0px));
   top: 230px;
+  top: calc(230px + env(safe-area-inset-top, 0px));
   bottom: 58px;
+  bottom: calc(58px + env(safe-area-inset-bottom, 0px));
   width: 212px;
   border-color: rgba(0, 240, 200, 0.36);
   animation: splitSlideLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
@@ -811,8 +912,11 @@ body {
 
 .split-side-panel.side-right {
   right: 16px;
+  right: calc(16px + env(safe-area-inset-right, 0px));
   top: 68px;
+  top: calc(68px + env(safe-area-inset-top, 0px));
   bottom: 58px;
+  bottom: calc(58px + env(safe-area-inset-bottom, 0px));
   width: 212px;
   border-color: rgba(230, 0, 92, 0.42);
   animation: splitSlideRight 0.22s cubic-bezier(0.22, 1, 0.36, 1);
@@ -823,6 +927,8 @@ body {
 }
 
 .split-side-panel.is-builder {
+  width: 27vw;
+  max-width: 268px;
   width: min(268px, 27vw);
   min-width: 215px;
 }
@@ -1011,7 +1117,10 @@ body {
 .builder-picked-thumb::after {
   content: "×";
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: grid;
   place-items: center;
   background: rgba(230, 0, 92, 0.72);
@@ -1029,6 +1138,7 @@ body {
 .builder-action-bar {
   position: fixed;
   bottom: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   pointer-events: auto;
@@ -1039,6 +1149,7 @@ body {
   border-radius: 14px;
   background: rgba(12, 13, 24, 0.92);
   backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid rgba(230, 0, 92, 0.45);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
 }
@@ -1060,6 +1171,8 @@ body {
 
 .card-picker-panel {
   pointer-events: auto;
+  width: 34vw;
+  max-width: 390px;
   width: min(390px, 34vw);
   min-width: 300px;
   max-height: 100%;
@@ -1077,6 +1190,8 @@ body {
 }
 
 .card-picker-panel.is-wide-drawer {
+  width: 40vw;
+  max-width: 490px;
   width: min(490px, 40vw);
   min-width: 350px;
 }
@@ -1814,7 +1929,10 @@ body {
   flex-direction: column;
   gap: 6px;
   max-height: calc(100vh - 330px);
+  max-height: calc(100dvh - 330px);
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding-right: 2px;
 }
 
@@ -1930,6 +2048,9 @@ body {
   .hud-top-right {
     top: 8px;
     right: 10px;
+    gap: 5px;
+  }
+  .hud-top-right-row {
     padding: 4px;
     gap: 5px;
     border-radius: 10px;
@@ -1944,6 +2065,7 @@ body {
     padding: 4px 10px 4px 6px;
     gap: 7px;
     border-radius: 11px;
+    max-width: 360px;
     max-width: min(360px, calc(100vw - 410px));
   }
   .status-thumb-wrap {
@@ -1956,6 +2078,7 @@ body {
   .announce-banner {
     top: 52px;
     padding: 3px 12px;
+    max-width: 400px;
     max-width: min(400px, calc(100vw - 380px));
   }
   .announce-text {
@@ -1989,6 +2112,8 @@ body {
   .split-side-panel.is-builder {
     top: 50px;
     bottom: 44px;
+    width: 30vw;
+    max-width: 240px;
     width: min(240px, 30vw);
     min-width: 192px;
   }
@@ -1998,10 +2123,14 @@ body {
     bottom: 34px;
   }
   .card-picker-panel {
+    width: 42vw;
+    max-width: 340px;
     width: min(340px, 42vw);
     min-width: 260px;
   }
   .card-picker-panel.is-wide-drawer {
+    width: 48vw;
+    max-width: 410px;
     width: min(410px, 48vw);
     min-width: 300px;
   }
@@ -2015,6 +2144,7 @@ body {
   }
   .picker-card-list {
     max-height: calc(100vh - 140px);
+    max-height: calc(100dvh - 140px);
   }
   .builder-action-bar {
     bottom: 8px;
@@ -2030,9 +2160,11 @@ body {
 
 @media (max-width: 1020px) {
   .form-status-bar {
+    max-width: 380px;
     max-width: min(380px, calc(100vw - 440px));
   }
   .announce-banner {
+    max-width: 440px;
     max-width: min(440px, calc(100vw - 240px));
   }
 }
@@ -2071,4 +2203,42 @@ body {
   .builder-catalog-list {
     grid-template-columns: 1fr;
   }
+}
+
+/* Android / Mobile WebView GPU Fix: disable per-frame backdrop-filter blur readbacks over 60fps WebGL canvas */
+html.is-mobile .era-switch,
+html.is-mobile .view-switch,
+html.is-mobile .all-cards-btn,
+html.is-mobile .form-status-bar,
+html.is-mobile .hud-top-right-row,
+html.is-mobile .announce-banner,
+html.is-mobile .split-side-panel,
+html.is-mobile .card-picker-panel,
+html.is-mobile .builder-action-bar,
+html.is-mobile .booker-hud-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: rgba(10, 12, 22, 0.90);
+}
+
+/* Mobile scrollable panel touch ergonomics (prevent pull-to-refresh / 3D stage bleed) */
+.split-panel-body,
+.picker-body,
+.drawer-grid,
+.booker-card-list,
+.builder-slots-grid,
+.builder-catalog-list {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+/* Legacy Android WebView (Chromium 69~83) Flex-gap fallback */
+@supports not (gap: 1px) {
+  .hud-top-left > * + * { margin-top: 8px; }
+  .view-switch > * + * { margin-top: 5px; }
+  .hud-top-right > * + * { margin-top: 6px; }
+  .hud-top-right-row > * + * { margin-left: 7px; }
+  .form-status-bar > * + * { margin-left: 10px; }
+  .builder-action-bar > * + * { margin-left: 8px; }
+  .announce-banner > * + * { margin-left: 8px; }
 }
